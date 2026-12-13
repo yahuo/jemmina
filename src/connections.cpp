@@ -1,0 +1,236 @@
+#include "connections.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QUuid>
+#include <algorithm>
+
+ConnectionStore::ConnectionStore(const QString &path, QObject *parent) : QAbstractListModel(parent), m_path(path) {
+    load();
+    refresh();
+}
+
+int ConnectionStore::rowCount(const QModelIndex &parent) const {
+    return parent.isValid() ? 0 : m_visible.size();
+}
+
+QVariant ConnectionStore::data(const QModelIndex &index, int role) const {
+    if (index.row() < 0 || index.row() >= m_visible.size())
+        return {};
+    const Connection &connection = m_all[m_visible[index.row()]];
+    switch (role) {
+    case IdRole: return connection.id;
+    case TitleRole: return connection.title();
+    case ProtocolRole: return connection.protocol;
+    case AddressRole: return connection.address;
+    case UsernameRole: return connection.username;
+    case LastUsedRole: return connection.lastUsed;
+    }
+    return {};
+}
+
+QHash<int, QByteArray> ConnectionStore::roleNames() const {
+    return {{IdRole, "connectionId"}, {TitleRole, "title"},       {ProtocolRole, "protocol"},
+            {AddressRole, "address"}, {UsernameRole, "username"}, {LastUsedRole, "lastUsed"}};
+}
+
+void ConnectionStore::setFilter(const QString &filter) {
+    if (filter == m_filter)
+        return;
+    m_filter = filter;
+    emit filterChanged();
+    refresh();
+}
+
+const ConnectionStore::Connection *ConnectionStore::find(const QString &id) const {
+    for (const Connection &connection : m_all)
+        if (connection.id == id)
+            return &connection;
+    return nullptr;
+}
+
+QVariantMap ConnectionStore::get(const QString &id) const {
+    const Connection *connection = find(id);
+    if (!connection)
+        return {};
+    return {{"id", connection->id},           {"name", connection->name},
+            {"title", connection->title()},   {"protocol", connection->protocol},
+            {"address", connection->address}, {"username", connection->username},
+            {"domain", connection->domain}};
+}
+
+QString ConnectionStore::idAt(int row) const {
+    return row >= 0 && row < m_visible.size() ? m_all[m_visible[row]].id : QString();
+}
+
+int ConnectionStore::rowOf(const QString &id) const {
+    for (int row = 0; row < m_visible.size(); ++row)
+        if (m_all[m_visible[row]].id == id)
+            return row;
+    return -1;
+}
+
+QString ConnectionStore::save(const QVariantMap &fields) {
+    Connection connection;
+    if (const Connection *existing = find(fields.value("id").toString()))
+        connection = *existing;
+    else
+        connection.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    connection.name = fields.value("name").toString().trimmed();
+    connection.protocol = fields.value("protocol").toString();
+    connection.address = fields.value("address").toString().trimmed();
+    connection.username = fields.value("username").toString().trimmed();
+    connection.domain = fields.value("domain").toString().trimmed();
+
+    auto existing = std::find_if(m_all.begin(), m_all.end(), [&](const Connection &c) { return c.id == connection.id; });
+    if (existing != m_all.end())
+        *existing = connection;
+    else
+        m_all.append(connection);
+    write();
+    refresh();
+    return connection.id;
+}
+
+void ConnectionStore::remove(const QString &id) {
+    const qsizetype before = m_all.size();
+    m_all.removeIf([&](const Connection &connection) { return connection.id == id; });
+    if (m_all.size() == before)
+        return;
+    write();
+    refresh();
+}
+
+void ConnectionStore::setUsername(const QString &id, const QString &username) {
+    for (Connection &connection : m_all) {
+        if (connection.id != id || connection.username == username)
+            continue;
+        connection.username = username;
+        write();
+        refresh();
+        return;
+    }
+}
+
+void ConnectionStore::touch(const QString &id) {
+    for (Connection &connection : m_all) {
+        if (connection.id != id)
+            continue;
+        connection.lastUsed = QDateTime::currentMSecsSinceEpoch();
+        write();
+        refresh();
+        return;
+    }
+}
+
+bool ConnectionStore::parseAddress(const QString &address, QString *host, int *port) {
+    QString text = address.trimmed();
+    *port = 0;
+    QString portText;
+    if (text.startsWith('[')) {
+        // An IPv6 address in brackets, as it must be to carry a port.
+        const qsizetype end = text.indexOf(']');
+        if (end < 0)
+            return false;
+        *host = text.mid(1, end - 1);
+        const QString rest = text.mid(end + 1);
+        if (!rest.isEmpty() && !rest.startsWith(':'))
+            return false;
+        portText = rest.mid(1);
+        if (!rest.isEmpty() && portText.isEmpty())
+            return false;
+    } else if (text.count(':') == 1) {
+        *host = text.section(':', 0, 0);
+        portText = text.section(':', 1);
+        if (portText.isEmpty())
+            return false;
+    } else {
+        // No colon, or a bare IPv6 address.
+        *host = text;
+    }
+    if (!portText.isEmpty()) {
+        bool number = false;
+        *port = portText.toInt(&number);
+        if (!number || *port < 1 || *port > 65535)
+            return false;
+    }
+    // A name that starts with a dash would be read as an option by the
+    // programs it is handed to.
+    return !host->isEmpty() && !host->contains(' ') && !host->startsWith('-');
+}
+
+int ConnectionStore::defaultPort(const QString &protocol) {
+    return protocol == "rdp" ? 3389 : 5900;
+}
+
+void ConnectionStore::load() {
+    QFile file(m_path);
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const QJsonArray saved = QJsonDocument::fromJson(file.readAll()).object().value("connections").toArray();
+    for (const QJsonValue &value : saved) {
+        const QJsonObject object = value.toObject();
+        Connection connection;
+        connection.id = object.value("id").toString();
+        connection.name = object.value("name").toString();
+        connection.protocol = object.value("protocol").toString();
+        connection.address = object.value("address").toString();
+        connection.username = object.value("username").toString();
+        connection.domain = object.value("domain").toString();
+        connection.lastUsed = qint64(object.value("lastUsed").toDouble());
+        if (!connection.id.isEmpty())
+            m_all.append(connection);
+    }
+}
+
+void ConnectionStore::write() {
+    QJsonArray saved;
+    for (const Connection &connection : m_all) {
+        saved.append(QJsonObject{{"id", connection.id},
+                                 {"name", connection.name},
+                                 {"protocol", connection.protocol},
+                                 {"address", connection.address},
+                                 {"username", connection.username},
+                                 {"domain", connection.domain},
+                                 {"lastUsed", double(connection.lastUsed)}});
+    }
+    QString error;
+    QDir().mkpath(QFileInfo(m_path).absolutePath());
+    // Written beside the file and renamed over it, so a failure leaves the
+    // list as it was rather than cut short.
+    QSaveFile file(m_path);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(QJsonObject{{"connections", saved}}).toJson()) < 0
+        || !file.commit())
+        error = file.errorString();
+    if (error != m_error) {
+        m_error = error;
+        emit errorChanged();
+    }
+}
+
+void ConnectionStore::refresh() {
+    beginResetModel();
+    std::sort(m_all.begin(), m_all.end(), [](const Connection &a, const Connection &b) {
+        const int order = a.title().compare(b.title(), Qt::CaseInsensitive);
+        return order != 0 ? order < 0 : a.id < b.id;
+    });
+    m_visible.clear();
+    const QString needle = m_filter.trimmed();
+    for (int i = 0; i < m_all.size(); ++i) {
+        const Connection &connection = m_all[i];
+        if (needle.isEmpty() || connection.title().contains(needle, Qt::CaseInsensitive)
+            || connection.address.contains(needle, Qt::CaseInsensitive)
+            || connection.username.contains(needle, Qt::CaseInsensitive)
+            || connection.protocol.contains(needle, Qt::CaseInsensitive))
+            m_visible.append(i);
+    }
+    endResetModel();
+    emit countChanged();
+}

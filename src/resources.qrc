@@ -1,0 +1,16 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="Card.qml">Card.qml</file>
+        <file alias="CardButton.qml">CardButton.qml</file>
+        <file alias="ConnectionRow.qml">ConnectionRow.qml</file>
+        <file alias="EditorDialog.qml">EditorDialog.qml</file>
+        <file alias="Field.qml">Field.qml</file>
+        <file alias="KeyHints.qml">KeyHints.qml</file>
+        <file alias="QuestionDialog.qml">QuestionDialog.qml</file>
+        <file alias="SessionPage.qml">SessionPage.qml</file>
+        <file alias="jemmina.svg">../share/jemmina.svg</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="i18n/da.json">i18n/da.json</file>
+    </qresource>
+</RCC>

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Jemmina
+GenericName=Remote Desktop Client
+GenericName[da]=Fjernskrivebordsklient
+Comment=Connect to Macs, Windows PCs, Omarchy machines and VNC servers
+Comment[da]=Forbind til Mac-computere, Windows-pc'er, Omarchy-maskiner og VNC-servere
+Exec=jemmina
+Icon=jemmina
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=remote;desktop;rdp;vnc;mac;screen sharing;omarchy;remmina;
+StartupWMClass=jemmina

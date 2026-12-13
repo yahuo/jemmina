@@ -1,0 +1,221 @@
+#include "session.h"
+
+#include <QThread>
+
+Session::Session(QObject *parent) : QObject(parent) {}
+
+Session::~Session() {
+    shutdown();
+}
+
+void Session::shutdown() {
+    if (!m_thread)
+        return;
+    close();
+    m_thread->wait();
+    delete m_thread;
+    m_thread = nullptr;
+}
+
+QImage Session::frame() const {
+    QMutexLocker lock(&m_frameMutex);
+    return m_frame;
+}
+
+void Session::open(const Target &target) {
+    if (m_thread)
+        return;
+    m_target = target;
+    m_thread = QThread::create([this] { run(); });
+    connect(m_thread, &QThread::finished, this, &Session::finished);
+    m_thread->start();
+}
+
+void Session::close() {
+    if (m_stopping.exchange(true))
+        return;
+    {
+        QMutexLocker lock(&m_questionMutex);
+        m_questionAnswered.wakeAll();
+    }
+    if (m_thread)
+        wake();
+}
+
+void Session::finished() {
+    // Ending a session on purpose breaks its connection; that isn't an error.
+    if (!stopping()) {
+        QMutexLocker lock(&m_questionMutex);
+        m_error = m_failure;
+        m_authFailed = m_failureIsAuth;
+    }
+    m_state = Closed;
+    emit stateChanged();
+}
+
+void Session::enqueue(const Input &input) {
+    if (m_state != Connected)
+        return;
+    {
+        QMutexLocker lock(&m_inputMutex);
+        // A pointer that only moved replaces the move before it, and a new
+        // size the one before it, so a slow connection never falls behind.
+        if (!m_inputs.isEmpty()) {
+            Input &last = m_inputs.last();
+            const bool sameMove = input.type == Input::Pointer && last.type == Input::Pointer
+                                  && last.buttons == input.buttons;
+            if (sameMove || (input.type == Input::Viewport && last.type == Input::Viewport)) {
+                last = input;
+                return;
+            }
+        }
+        m_inputs.append(input);
+    }
+    wake();
+}
+
+QList<Session::Input> Session::takeInputs() {
+    QMutexLocker lock(&m_inputMutex);
+    QList<Input> inputs;
+    inputs.swap(m_inputs);
+    return inputs;
+}
+
+void Session::pointer(const QPoint &position, Qt::MouseButtons buttons) {
+    Input input;
+    input.type = Input::Pointer;
+    input.position = position;
+    input.buttons = buttons;
+    enqueue(input);
+}
+
+void Session::wheel(const QPoint &position, const QPoint &angleDelta) {
+    Input input;
+    input.type = Input::Wheel;
+    input.position = position;
+    input.delta = angleDelta;
+    enqueue(input);
+}
+
+void Session::key(quint32 keycode, quint32 keysym, bool down) {
+    Input input;
+    input.type = Input::Key;
+    input.keycode = keycode;
+    input.keysym = keysym;
+    input.down = down;
+    enqueue(input);
+}
+
+void Session::setViewport(const QSize &pixels, qreal scale) {
+    Input input;
+    input.type = Input::Viewport;
+    input.viewport = pixels;
+    input.scale = scale;
+    enqueue(input);
+}
+
+QImage Session::opaqueCopy(const uchar *pixels, int width, int height, qsizetype stride) {
+    QImage image(width, height, QImage::Format_RGB32);
+    if (image.isNull())
+        return image;
+    for (int y = 0; y < height; ++y) {
+        const auto *from = reinterpret_cast<const quint32 *>(pixels + y * stride);
+        auto *to = reinterpret_cast<quint32 *>(image.scanLine(y));
+        for (int x = 0; x < width; ++x)
+            to[x] = from[x] | 0xff000000u;
+    }
+    return image;
+}
+
+void Session::publish(const QImage &frame) {
+    {
+        QMutexLocker lock(&m_frameMutex);
+        m_frame = frame;
+    }
+    QMetaObject::invokeMethod(this, [this, size = frame.size()] {
+        if (size != m_remoteSize) {
+            m_remoteSize = size;
+            emit remoteSizeChanged();
+        }
+        emit frameChanged();
+    }, Qt::QueuedConnection);
+}
+
+void Session::connected() {
+    QMetaObject::invokeMethod(this, [this] {
+        if (m_state != Connecting)
+            return;
+        m_state = Connected;
+        emit stateChanged();
+    }, Qt::QueuedConnection);
+}
+
+void Session::fail(const QString &error, bool authFailed) {
+    QMutexLocker lock(&m_questionMutex);
+    // The first failure is the cause; what follows it is the fallout.
+    if (!m_failure.isEmpty())
+        return;
+    m_failure = error;
+    m_failureIsAuth = authFailed;
+}
+
+bool Session::askCredentials(bool needsUsername, QString *username, QString *password) {
+    QMutexLocker lock(&m_questionMutex);
+    if (stopping())
+        return false;
+    m_asking = true;
+    emit credentialsRequested(needsUsername, *username);
+    while (m_asking && !stopping())
+        m_questionAnswered.wait(&m_questionMutex);
+    if (m_asking || !m_accepted) {
+        m_asking = false;
+        return false;
+    }
+    *username = m_answerUsername;
+    *password = m_answerPassword;
+    return true;
+}
+
+bool Session::askCertificate(const QString &host, const QString &fingerprint, bool changed) {
+    QMutexLocker lock(&m_questionMutex);
+    if (stopping())
+        return false;
+    m_asking = true;
+    emit certificateRequested(host, fingerprint, changed);
+    while (m_asking && !stopping())
+        m_questionAnswered.wait(&m_questionMutex);
+    if (m_asking) {
+        m_asking = false;
+        return false;
+    }
+    return m_accepted;
+}
+
+void Session::answerCredentials(const QString &username, const QString &password) {
+    QMutexLocker lock(&m_questionMutex);
+    if (!m_asking)
+        return;
+    m_answerUsername = username;
+    m_answerPassword = password;
+    m_accepted = true;
+    m_asking = false;
+    m_questionAnswered.wakeAll();
+}
+
+void Session::answerCertificate(bool accept) {
+    QMutexLocker lock(&m_questionMutex);
+    if (!m_asking)
+        return;
+    m_accepted = accept;
+    m_asking = false;
+    m_questionAnswered.wakeAll();
+}
+
+void Session::cancelQuestion() {
+    QMutexLocker lock(&m_questionMutex);
+    if (!m_asking)
+        return;
+    m_accepted = false;
+    m_asking = false;
+    m_questionAnswered.wakeAll();
+}

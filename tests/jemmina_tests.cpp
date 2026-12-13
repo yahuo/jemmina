@@ -1,0 +1,1103 @@
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QRegularExpression>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include <QProcess>
+#include <QTcpServer>
+
+#include "applehpsession.h"
+#include "backend.h"
+#include "rdpsession.h"
+#include "remoteview.h"
+#include "theme.h"
+#include "translator.h"
+#include "vncsession.h"
+
+namespace {
+
+bool write(const QString &path, const QByteArray &contents) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+}
+
+int lines(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
+}
+
+// The window's item with this objectName. What a Repeater, ListView or Loader
+// makes isn't a QObject child of the window, so findChild never finds it; walk
+// the items instead. Popups aren't items: find those with findChild.
+QQuickItem *item(QQuickItem *from, const QString &name) {
+    for (auto *child : from->childItems()) {
+        if (child->objectName() == name)
+            return child;
+        if (auto *found = item(child, name))
+            return found;
+    }
+    return nullptr;
+}
+
+// A hyprctl that answers with response.json beside it and counts its calls.
+QString fakeHyprctl(const QString &directory) {
+    const QString command = directory + "/hyprctl";
+    write(command, "#!/bin/bash\necho >> '" + directory.toUtf8() + "/calls'\ncat '" + directory.toUtf8()
+                       + "/response.json'\n");
+    QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    return command;
+}
+
+QJsonObject readCatalog(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+}
+
+// The placeholders in a text, sorted: %1 to %99, and the count (%n, %Ln).
+QStringList placeholders(const QString &text) {
+    static const QRegularExpression placeholder("%L?(?:[1-9][0-9]?|n)");
+    QStringList found;
+    for (auto it = placeholder.globalMatch(text); it.hasNext();)
+        found << it.next().captured();
+    found.sort();
+    return found;
+}
+
+// Every text the sources hand to qsTr() or tr(), and whether a call passes it
+// a count. It walks the code a token at a time, so a string never hides a
+// comment or the other way round, C++'s adjacent literals join, and QML's
+// single quotes count. A text that isn't a literal can't be in a catalog.
+QMap<QString, bool> translatables(const QString &folder, QStringList *problems) {
+    QMap<QString, bool> found;
+    for (const QFileInfo &info : QDir(folder).entryInfoList({"*.qml", "*.js", "*.cpp", "*.h"}, QDir::Files)) {
+        QFile file(info.filePath());
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        const QString code = QString::fromUtf8(file.readAll());
+        qsizetype i = 0;
+        auto literal = [&](QString *text) {
+            const QChar quote = code[i++];
+            for (; i < code.size() && code[i] != quote; ++i) {
+                if (code[i] == '\\' && i + 1 < code.size()) {
+                    const QChar escaped = code[++i];
+                    const int digits = escaped == 'u' ? 4 : escaped == 'x' ? 2 : 0;
+                    bool hex = false;
+                    const ushort unit = code.mid(i + 1, digits).toUShort(&hex, 16);
+                    if (digits && hex) {
+                        *text += QChar(unit);
+                        i += digits;
+                    } else {
+                        *text += escaped == 'n' ? QChar('\n') : escaped == 't' ? QChar('\t') : escaped;
+                    }
+                } else {
+                    *text += code[i];
+                }
+            }
+            ++i;
+        };
+        auto skipSpace = [&] {
+            while (i < code.size() && code[i].isSpace())
+                ++i;
+        };
+        while (i < code.size()) {
+            const QChar c = code[i];
+            if (code.mid(i, 2) == "//") {
+                i = code.indexOf('\n', i);
+                if (i < 0)
+                    break;
+            } else if (code.mid(i, 2) == "/*") {
+                i = code.indexOf("*/", i + 2);
+                if (i < 0)
+                    break;
+                i += 2;
+            } else if (c == '"' || c == '\'') {
+                QString skipped;
+                literal(&skipped);
+            } else if (c.isLetter() || c == '_') {
+                const qsizetype start = i;
+                while (i < code.size() && (code[i].isLetterOrNumber() || code[i] == '_'))
+                    ++i;
+                const QString word = code.mid(start, i - start);
+                skipSpace();
+                if ((word != "qsTr" && word != "tr") || i >= code.size() || code[i] != '(')
+                    continue;
+                ++i;
+                skipSpace();
+                if (i >= code.size() || (code[i] != '"' && code[i] != '\'')) {
+                    *problems << info.fileName() + ": not a literal: " + code.mid(start, 40);
+                    continue;
+                }
+                QString text;
+                do {
+                    literal(&text);
+                    skipSpace();
+                } while (i < code.size() && code[i] == '"');
+                // The arguments after the text, to the call's closing parenthesis.
+                int depth = 0, commas = 0;
+                while (i < code.size()) {
+                    const QChar d = code[i];
+                    if (d == '"' || d == '\'') {
+                        QString skipped;
+                        literal(&skipped);
+                        continue;
+                    }
+                    if (d == '(' || d == '[' || d == '{')
+                        ++depth;
+                    else if ((d == ')' || d == ']' || d == '}') && depth-- == 0)
+                        break;
+                    else if (d == ',' && depth == 0)
+                        ++commas;
+                    ++i;
+                }
+                found[text] = found.value(text) || commas >= 2;
+            } else {
+                ++i;
+            }
+        }
+    }
+    return found;
+}
+
+// Passwords in memory, answered a turn of the event loop later, as the
+// keyring's are.
+class MemorySecrets : public SecretStore {
+public:
+    QHash<QString, QString> passwords;
+
+    void lookup(const QString &id, std::function<void(const QString &)> answer) override {
+        QTimer::singleShot(0, this, [this, id, answer] { answer(passwords.value(id)); });
+    }
+    void store(const QString &id, const QString &, const QString &password) override { passwords[id] = password; }
+    void remove(const QString &id) override { passwords.remove(id); }
+};
+
+// A session that does what the test planned: asks who is signing in, fails,
+// or connects, shows a frame, and keeps the input it is sent.
+struct FakePlan {
+    bool asks = false;
+    bool showsCertificate = false;
+    QString error;
+    bool authFailed = false;
+};
+
+class FakeSession : public Session {
+public:
+    explicit FakeSession(const FakePlan &plan) : m_plan(plan) {}
+    ~FakeSession() override { shutdown(); }
+
+    Target opened() const { return target(); }
+    QString answeredUsername() const {
+        QMutexLocker lock(&m_mutex);
+        return m_username;
+    }
+    QString answeredPassword() const {
+        QMutexLocker lock(&m_mutex);
+        return m_password;
+    }
+    // The input received, one line each: "key <keycode> <keysym> <down>",
+    // "pointer <x> <y> <buttons>", "viewport <width>x<height>".
+    QStringList seen() const {
+        QMutexLocker lock(&m_mutex);
+        return m_seen;
+    }
+
+protected:
+    void run() override {
+        if (m_plan.showsCertificate && !askCertificate("studio.local", "bc:6a:bb:06:41:0d:3e:42:f7:09:81:08:71:8a:c7:90", false))
+            return;
+        if (m_plan.asks) {
+            QString username = target().username, password = target().password;
+            if (!askCredentials(true, &username, &password))
+                return;
+            QMutexLocker lock(&m_mutex);
+            m_username = username;
+            m_password = password;
+        }
+        if (!m_plan.error.isEmpty()) {
+            fail(m_plan.error, m_plan.authFailed);
+            return;
+        }
+        QImage frame(64, 48, QImage::Format_RGB32);
+        frame.fill(Qt::red);
+        publish(frame);
+        connected();
+        QMutexLocker lock(&m_mutex);
+        while (!stopping()) {
+            if (!m_wake) {
+                m_woken.wait(&m_mutex);
+                continue;
+            }
+            m_wake = false;
+            for (const Input &input : takeInputs()) {
+                if (input.type == Input::Key)
+                    m_seen << QString("key %1 %2 %3").arg(input.keycode).arg(input.keysym).arg(input.down);
+                else if (input.type == Input::Pointer)
+                    m_seen << QString("pointer %1 %2 %3").arg(input.position.x()).arg(input.position.y()).arg(int(input.buttons));
+                else if (input.type == Input::Viewport)
+                    m_seen << QString("viewport %1x%2").arg(input.viewport.width()).arg(input.viewport.height());
+            }
+        }
+    }
+    void wake() override {
+        QMutexLocker lock(&m_mutex);
+        m_wake = true;
+        m_woken.wakeAll();
+    }
+
+private:
+    FakePlan m_plan;
+    mutable QMutex m_mutex;
+    QWaitCondition m_woken;
+    bool m_wake = false;
+    QString m_username;
+    QString m_password;
+    QStringList m_seen;
+};
+
+// The fakevnc built beside the tests, listening on a port of its own.
+class FakeVnc {
+public:
+    explicit FakeVnc(const QString &password = {}) {
+        // A port nothing else has: ask for any, and hand it on.
+        QTcpServer probe;
+        probe.listen(QHostAddress::LocalHost);
+        port = probe.serverPort();
+        probe.close();
+        QStringList arguments{QString::number(port)};
+        if (!password.isEmpty())
+            arguments << password;
+        m_process.setProcessChannelMode(QProcess::SeparateChannels);
+        m_process.start(QCoreApplication::applicationDirPath() + "/fakevnc", arguments);
+    }
+    ~FakeVnc() {
+        m_process.kill();
+        m_process.waitForFinished();
+    }
+
+    // What the server has printed so far.
+    QString output() {
+        m_output += QString::fromUtf8(m_process.readAllStandardOutput());
+        return m_output;
+    }
+    bool ready() {
+        m_process.waitForReadyRead(50);
+        return output().contains("ready");
+    }
+
+    int port = 0;
+
+private:
+    QProcess m_process;
+    QString m_output;
+};
+
+Session::Target vncTarget(int port, const QString &password = {}) {
+    Session::Target target;
+    target.host = "127.0.0.1";
+    target.port = port;
+    target.password = password;
+    return target;
+}
+
+// A key press or release as the desktop delivers one, with the XKB keycode
+// QTest's own key events lack.
+void sendNativeKey(QWindow *window, QEvent::Type type, int key, quint32 keycode, quint32 keysym) {
+    QKeyEvent event(type, key, Qt::NoModifier, keycode, keysym, 0);
+    QCoreApplication::sendEvent(window, &event);
+}
+
+} // namespace
+
+class JemminaTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() {
+        QQuickStyle::setStyle("Material");
+        registerJemminaTypes();
+    }
+
+    void connectionsSurviveARestart() {
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        QString studio;
+        {
+            Backend backend(dir.path(), &secrets);
+            backend.saveConnection({{"name", "Windows"}, {"protocol", "rdp"}, {"address", "10.0.0.5:3390"}, {"domain", "CORP"}});
+            studio = backend.saveConnection(
+                {{"name", "studio"}, {"protocol", "applehp"}, {"address", "studio.local"}, {"username", "ada"}, {"password", "secret"}});
+            QVERIFY(!studio.isEmpty());
+        }
+        // The password went to the keyring, and nowhere near the file.
+        QCOMPARE(secrets.passwords.value(studio), QString("secret"));
+        QFile file(dir.path() + "/connections.json");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(!file.readAll().contains("secret"));
+
+        Backend backend(dir.path(), &secrets);
+        ConnectionStore *connections = backend.connections();
+        QCOMPARE(connections->count(), 2);
+        // Sorted by title, whatever its case.
+        QCOMPARE(connections->idAt(0), studio);
+        QCOMPARE(connections->get(studio).value("username").toString(), QString("ada"));
+        QCOMPARE(connections->get(connections->idAt(1)).value("domain").toString(), QString("CORP"));
+    }
+
+    void anAddressNamesAHostAndMaybeAPort_data() {
+        QTest::addColumn<QString>("address");
+        QTest::addColumn<bool>("valid");
+        QTest::addColumn<QString>("host");
+        QTest::addColumn<int>("port");
+        QTest::newRow("name") << "studio.local" << true << "studio.local" << 0;
+        QTest::newRow("port") << " 10.0.0.5:3390 " << true << "10.0.0.5" << 3390;
+        QTest::newRow("ipv6") << "fe80::1" << true << "fe80::1" << 0;
+        QTest::newRow("ipv6 port") << "[::1]:5901" << true << "::1" << 5901;
+        QTest::newRow("empty") << "" << false << "" << 0;
+        QTest::newRow("no port") << "host:" << false << "" << 0;
+        QTest::newRow("not a port") << "host:vnc" << false << "" << 0;
+        QTest::newRow("port too large") << "host:70000" << false << "" << 0;
+        QTest::newRow("two words") << "my host" << false << "" << 0;
+        QTest::newRow("an option") << "-oProxyCommand=id" << false << "" << 0;
+    }
+
+    void anAddressNamesAHostAndMaybeAPort() {
+        QFETCH(QString, address);
+        QFETCH(bool, valid);
+        QString host;
+        int port = 0;
+        QCOMPARE(ConnectionStore::parseAddress(address, &host, &port), valid);
+        if (valid) {
+            QTEST(host, "host");
+            QTEST(port, "port");
+        }
+    }
+
+    void anAddressThatIsNoneIsNotSaved() {
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        Backend backend(dir.path(), &secrets);
+        QVERIFY(backend.saveConnection({{"protocol", "vnc"}, {"address", "host:port"}}).isEmpty());
+        QCOMPARE(backend.connections()->total(), 0);
+    }
+
+    void anotherOmarchyOpensInGliff() {
+        // Omarchy's own remote desktop is a program: the connection is
+        // handed to it, and this window stays on its list.
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        QList<QStringList> launched;
+        bool starts = true;
+        Backend backend(dir.path(), &secrets, [](const QString &) -> Session * { return nullptr; },
+                        [&](const QString &program, const QStringList &arguments) {
+                            launched << (QStringList{program} + arguments);
+                            return starts;
+                        });
+        const QString desk = backend.saveConnection(
+            {{"name", "Desk"}, {"protocol", "omarchy"}, {"address", "desk.local"}, {"username", "ada"}, {"password", "unused"}});
+        const QString alias = backend.saveConnection({{"protocol", "omarchy"}, {"address", "homelab"}});
+        // ssh signs in with its keys, and takes a port from its own config.
+        QVERIFY(secrets.passwords.isEmpty());
+        QVERIFY(backend.saveConnection({{"protocol", "omarchy"}, {"address", "desk.local:2222"}}).isEmpty());
+
+        backend.open(desk);
+        backend.open(alias);
+        QCOMPARE(launched, (QList<QStringList>{{"gliff", "ada@desk.local"}, {"gliff", "homelab"}}));
+        QVERIFY(backend.sessionId().isEmpty());
+        QVERIFY(!backend.session());
+        QVERIFY(backend.connections()->find(desk)->lastUsed > 0);
+        QVERIFY(backend.notice().isEmpty());
+
+        // Without gliff, the window says how to get it.
+        starts = false;
+        backend.open(desk);
+        QVERIFY(backend.notice().contains("omarchy pkg add gliff"));
+    }
+
+    void searchNarrowsTheList() {
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        Backend backend(dir.path(), &secrets);
+        backend.saveConnection({{"name", "studio"}, {"protocol", "applehp"}, {"address", "studio.local"}});
+        backend.saveConnection({{"name", "Windows"}, {"protocol", "rdp"}, {"address", "10.0.0.5"}});
+        backend.saveConnection({{"protocol", "vnc"}, {"address", "pi.local:5901"}});
+
+        ConnectionStore *connections = backend.connections();
+        connections->setFilter("LOCAL");
+        QCOMPARE(connections->count(), 2);
+        QCOMPARE(connections->total(), 3);
+        connections->setFilter("rdp");
+        QCOMPARE(connections->count(), 1);
+        // A connection without a name goes by its address.
+        connections->setFilter("pi");
+        QCOMPARE(connections->get(connections->idAt(0)).value("title").toString(), QString("pi.local:5901"));
+    }
+
+    void removingAConnectionForgetsItsPassword() {
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        Backend backend(dir.path(), &secrets);
+        const QString id = backend.saveConnection({{"protocol", "vnc"}, {"address", "pi.local"}, {"password", "raspberry"}});
+        QVERIFY(secrets.passwords.contains(id));
+        backend.removeConnection(id);
+        QCOMPARE(backend.connections()->total(), 0);
+        QVERIFY(!secrets.passwords.contains(id));
+    }
+
+    void openingUsesTheSavedPassword() {
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        QList<FakeSession *> made;
+        Backend backend(dir.path(), &secrets, [&](const QString &) { return made.emplaceBack(new FakeSession({})); });
+        const QString id = backend.saveConnection(
+            {{"protocol", "rdp"}, {"address", "10.0.0.5"}, {"username", "ada"}, {"domain", "CORP"}, {"password", "secret"}});
+        backend.setViewport(1600, 900, 2);
+
+        backend.open(id);
+        QCOMPARE(backend.sessionId(), id);
+        QTRY_VERIFY(backend.session());
+        QTRY_COMPARE(backend.session()->state(), Session::Connected);
+        const Session::Target target = made.first()->opened();
+        QCOMPARE(target.host, QString("10.0.0.5"));
+        QCOMPARE(target.port, 3389);
+        QCOMPARE(target.username, QString("ada"));
+        QCOMPARE(target.domain, QString("CORP"));
+        QCOMPARE(target.password, QString("secret"));
+        QCOMPARE(target.viewport, QSize(1600, 900));
+        QVERIFY(backend.connections()->find(id)->lastUsed > 0);
+
+        // The window's later sizes follow, once they have settled.
+        backend.setViewport(1000, 700, 2);
+        QTRY_VERIFY(made.first()->seen().contains("viewport 1000x700"));
+
+        backend.closeSession();
+        QVERIFY(backend.sessionId().isEmpty());
+        QVERIFY(!backend.session());
+    }
+
+    void whatTheUserTypedIsKeptOnceItWorked() {
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        FakePlan plan;
+        plan.asks = true;
+        QList<FakeSession *> made;
+        Backend backend(dir.path(), &secrets, [&](const QString &) { return made.emplaceBack(new FakeSession(plan)); });
+        const QString id = backend.saveConnection({{"protocol", "applehp"}, {"address", "studio.local"}});
+
+        backend.open(id);
+        QTRY_COMPARE(backend.question().value("kind").toString(), QString("credentials"));
+        QVERIFY(backend.question().value("needsUsername").toBool());
+        backend.answerCredentials("ada", "secret", true);
+        QVERIFY(backend.question().isEmpty());
+        QTRY_COMPARE(backend.session()->state(), Session::Connected);
+        QCOMPARE(made.first()->answeredPassword(), QString("secret"));
+        QCOMPARE(secrets.passwords.value(id), QString("secret"));
+        QCOMPARE(backend.connections()->find(id)->username, QString("ada"));
+    }
+
+    void decliningToSignInGoesBackToTheList() {
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        FakePlan plan;
+        plan.asks = true;
+        Backend backend(dir.path(), &secrets, [&](const QString &) { return new FakeSession(plan); });
+        const QString id = backend.saveConnection({{"protocol", "vnc"}, {"address", "pi.local"}});
+
+        backend.open(id);
+        QTRY_COMPARE(backend.question().value("kind").toString(), QString("credentials"));
+        backend.cancelQuestion();
+        QTRY_VERIFY(backend.sessionId().isEmpty());
+        QVERIFY(secrets.passwords.isEmpty());
+    }
+
+    void aPasswordTurnedDownIsAskedForAgain() {
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        FakePlan plan;
+        plan.error = "The server turned the password down.";
+        plan.authFailed = true;
+        QList<FakeSession *> made;
+        Backend backend(dir.path(), &secrets, [&](const QString &) { return made.emplaceBack(new FakeSession(plan)); });
+        const QString id = backend.saveConnection({{"protocol", "vnc"}, {"address", "pi.local"}, {"password", "stale"}});
+
+        backend.open(id);
+        QTRY_VERIFY(backend.session() && backend.session()->state() == Session::Closed);
+        // A failure stays on screen, to say why.
+        QCOMPARE(backend.sessionId(), id);
+        QCOMPARE(backend.session()->error(), plan.error);
+        QCOMPARE(made.first()->opened().password, QString("stale"));
+
+        // The next try leaves the stale password out, so the session asks.
+        plan = FakePlan();
+        backend.retry();
+        QTRY_COMPARE(made.size(), 2);
+        QCOMPARE(made.last()->opened().password, QString());
+        QTRY_COMPARE(backend.session()->state(), Session::Connected);
+    }
+
+    void vncShowsTheDesktopAndTakesInput() {
+        FakeVnc server;
+        QTRY_VERIFY_WITH_TIMEOUT(server.ready(), 5000);
+
+        VncSession session;
+        session.open(vncTarget(server.port));
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Connected, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(session.remoteSize(), QSize(64, 48), 5000);
+        // Red on the left and blue on the right, not the other way round.
+        QTRY_COMPARE_WITH_TIMEOUT(session.frame().pixelColor(4, 4), QColor(255, 0, 0), 5000);
+        QCOMPARE(session.frame().pixelColor(60, 4), QColor(0, 0, 255));
+        // Opaque, whatever VNC left in each pixel's spare byte: drawn with
+        // that as its alpha, the window behind would show through.
+        QCOMPARE(qAlpha(*reinterpret_cast<const QRgb *>(session.frame().constBits())), 255);
+
+        session.key(38, 'a', true);
+        session.key(38, 'a', false);
+        session.pointer(QPoint(10, 20), Qt::LeftButton);
+        session.pointer(QPoint(10, 20), Qt::NoButton);
+        QTRY_VERIFY_WITH_TIMEOUT(server.ready() && server.output().contains("pointer 10 20 0"), 5000);
+        QVERIFY(server.output().contains("key 97 1\nkey 97 0\n"));
+        QVERIFY(server.output().contains("pointer 10 20 1\n"));
+
+        session.close();
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Closed, 5000);
+        QVERIFY(session.error().isEmpty());
+    }
+
+    void vncAsksForThePasswordTheServerWants() {
+        FakeVnc server("opensesame");
+        QTRY_VERIFY_WITH_TIMEOUT(server.ready(), 5000);
+
+        // A saved password that is wrong is turned down, and says so.
+        VncSession stale;
+        stale.open(vncTarget(server.port, "wrong"));
+        QTRY_COMPARE_WITH_TIMEOUT(stale.state(), Session::Closed, 5000);
+        QVERIFY(stale.authFailed());
+        QVERIFY(!stale.error().isEmpty());
+
+        // Without one the session asks, and the answer gets it in.
+        VncSession session;
+        QSignalSpy asked(&session, &Session::credentialsRequested);
+        session.open(vncTarget(server.port));
+        QTRY_COMPARE_WITH_TIMEOUT(asked.size(), 1, 5000);
+        QCOMPARE(asked.first().first().toBool(), false);
+        session.answerCredentials({}, "opensesame");
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Connected, 5000);
+    }
+
+    void vncSaysWhenNothingAnswers() {
+        // A port that was free a moment ago, with nothing listening on it.
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost));
+        const int port = probe.serverPort();
+        probe.close();
+
+        VncSession session;
+        session.open(vncTarget(port));
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Closed, 15000);
+        QVERIFY(!session.error().isEmpty());
+        QVERIFY(!session.authFailed());
+    }
+
+    void macSaysWhenNothingAnswers() {
+        // The bridge from remmina-plugin-applehp is linked in and reports
+        // back: with nothing listening, the session ends with a reason.
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost));
+        const int port = probe.serverPort();
+        probe.close();
+
+        AppleHpSession session;
+        Session::Target target = vncTarget(port, "secret");
+        target.username = "ada";
+        target.viewport = QSize(1600, 900);
+        session.open(target);
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Closed, 30000);
+        QVERIFY2(!session.error().isEmpty(), "a refused connection has to say why");
+        QVERIFY(!session.authFailed());
+    }
+
+    void rdpSaysWhenNothingAnswers() {
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost));
+        const int port = probe.serverPort();
+        probe.close();
+
+        RdpSession session;
+        Session::Target target = vncTarget(port, "secret");
+        target.username = "ada";
+        session.open(target);
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Closed, 30000);
+        QVERIFY2(!session.error().isEmpty(), "a refused connection has to say why");
+        QVERIFY(!session.authFailed());
+    }
+
+    void rdpKeysGoByTheirPlaceOnTheKeyboard() {
+        // XKB keycodes are evdev's plus 8: A, Right Ctrl, the Left arrow.
+        QCOMPARE(RdpSession::scancodeFor(38), quint32(0x1e));
+        QCOMPARE(RdpSession::scancodeFor(105), quint32(0x11d));
+        QCOMPARE(RdpSession::scancodeFor(113), quint32(0x14b));
+        QCOMPARE(RdpSession::scancodeFor(0), quint32(0));
+    }
+
+    void rdpDesktopFitsTheViewport() {
+        QCOMPARE(RdpSession::desktopSizeFor(QSize(1601, 901)), QSize(1600, 901));
+        QCOMPARE(RdpSession::desktopSizeFor(QSize(100, 100)), QSize(200, 200));
+        QCOMPARE(RdpSession::desktopSizeFor(QSize(10000, 9000)), QSize(8192, 8192));
+        // Before the window has a size, a common one.
+        QCOMPARE(RdpSession::desktopSizeFor(QSize()), QSize(1280, 800));
+    }
+
+    void macDisplayFitsTheViewport() {
+        // A HiDPI viewport is a display of half as many points, at 2x.
+        AppleHpSession::Display display = AppleHpSession::displayFor(QSize(2560, 1440), 2, 3840);
+        QCOMPARE(display.width, 1280);
+        QCOMPARE(display.height, 720);
+        QCOMPARE(display.density, 2);
+        QCOMPARE(display.maxSide, 3840);
+        // At 1x its sides are even.
+        display = AppleHpSession::displayFor(QSize(1601, 901), 1, 1920);
+        QCOMPARE(display.width, 1600);
+        QCOMPARE(display.height, 900);
+        QCOMPARE(display.density, 1);
+        // macOS makes no display smaller than 800 by 525 points: a smaller
+        // viewport gets one of its own shape that is.
+        display = AppleHpSession::displayFor(QSize(400, 300), 1, 1920);
+        QCOMPARE(display.width, 800);
+        QCOMPARE(display.height, 600);
+        QVERIFY(!AppleHpSession::displayFor(QSize(), 1, 1920).valid());
+    }
+
+    void theFrameIsFittedToTheView() {
+        // Pixel for pixel when it is the view's size in device pixels.
+        QCOMPARE(RemoteView::fit(QSizeF(800, 600), QSize(1600, 1200), 2), QRectF(0, 0, 800, 600));
+        // Otherwise as large as fits, centered, in its own shape.
+        QCOMPARE(RemoteView::fit(QSizeF(800, 600), QSize(64, 64), 1), QRectF(100, 0, 600, 600));
+        QCOMPARE(RemoteView::fit(QSizeF(800, 300), QSize(1600, 1200), 1), QRectF(200, 0, 400, 300));
+        QVERIFY(RemoteView::fit(QSizeF(800, 600), QSize(), 1).isEmpty());
+    }
+
+    void keysWithoutAKeysymGetOne() {
+        QCOMPARE(RemoteView::keysymFor(Qt::Key_A, "a"), quint32('a'));
+        QCOMPARE(RemoteView::keysymFor(Qt::Key_A, "A"), quint32('A'));
+        // With Ctrl held the text is a control character: the key decides.
+        QCOMPARE(RemoteView::keysymFor(Qt::Key_C, QString(QChar(3))), quint32('c'));
+        QCOMPARE(RemoteView::keysymFor(Qt::Key_Return, "\r"), quint32(0xff0d));
+        QCOMPARE(RemoteView::keysymFor(Qt::Key_F5, {}), quint32(0xffc2));
+        QCOMPARE(RemoteView::keysymFor(Qt::Key_Left, {}), quint32(0xff51));
+        QCOMPARE(RemoteView::keysymFor(Qt::Key_Eacute, QString::fromUtf8("é")), quint32(0xe9));
+        QCOMPARE(RemoteView::keysymFor(0, QString::fromUtf8("你")), quint32(0x01004f60));
+    }
+
+    void themeFallsBack() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QColor("#FFD60A"));
+        QCOMPARE(theme.accentForeground(), QColor("black"));
+        QVERIFY(!theme.light());
+        QCOMPARE(theme.radius(), 0);
+    }
+
+    void themeReadsThePalette() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "mode = \"light\"\n"
+                                                         "theme_type = \"dark\"\n"
+                                                         "accent = \"#112233\"\n"
+                                                         "bg = #fafafa # paper\n"
+                                                         "foreground = '#202020'\n"
+                                                         "color1 = \"#aa0000\"\n"));
+
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QColor("#112233"));
+        QCOMPARE(theme.accentForeground(), QColor("white"));
+        QCOMPARE(theme.background(), QColor("#fafafa"));
+        QCOMPARE(theme.foreground(), QColor("#202020"));
+        QCOMPARE(theme.colors().value("red").value<QColor>(), QColor("#aa0000"));
+        QVERIFY(theme.light());
+    }
+
+    void themeAsksHyprlandAgainOnlyWhenItReloads() {
+        // The fake Hyprland lives outside the theme directory, whose changes
+        // the Theme also follows.
+        QTemporaryDir dir, hypr;
+        const QString command = fakeHyprctl(hypr.path());
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
+
+        // Once on start, and once more when the event socket connects.
+        Theme theme(dir.path(), nullptr, command, events.fullServerName());
+        QTRY_VERIFY(events.hasPendingConnections());
+        QLocalSocket *hyprland = events.nextPendingConnection();
+        QTRY_COMPARE(lines(hypr.filePath("calls")), 2);
+        QTRY_COMPARE(theme.radius(), 4);
+
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":10}"));
+        QTest::qWait(300);
+        QCOMPARE(lines(hypr.filePath("calls")), 2);
+        // Events arrive in pieces; only a whole configreloaded line counts.
+        hyprland->write("activewindow>>kitty,~\nconfigrel");
+        hyprland->flush();
+        QTest::qWait(100);
+        QCOMPARE(lines(hypr.filePath("calls")), 2);
+        hyprland->write("oaded>>\n");
+        QTRY_COMPARE(theme.radius(), 10);
+        QCOMPARE(lines(hypr.filePath("calls")), 3);
+    }
+
+    void themeReachesHyprlandOnceItListens() {
+        QTemporaryDir dir, hypr;
+        const QString command = fakeHyprctl(hypr.path());
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
+        Theme theme(dir.path(), nullptr, command, hypr.filePath("events.sock"));
+        QTRY_COMPARE(theme.radius(), 4);
+
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":8}"));
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
+        QTRY_VERIFY_WITH_TIMEOUT(events.hasPendingConnections(), 5000);
+        QTRY_COMPARE(theme.radius(), 8);
+    }
+
+    void translatorFallsBackToEnglish() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.language(), QString("en"));
+        QVERIFY(translator.translate("Main", "Save").isNull());
+    }
+
+    void translatorFollowsTheLanguageFile() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "pt-BR\n"));
+        QVERIFY(write(dir.path() + "/pt.json", R"({"Save": "Guardar", "Open": "Abrir"})"));
+        QVERIFY(write(dir.path() + "/pt-BR.json", R"({"Save": "Salvar"})"));
+
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.language(), QString("pt-BR"));
+        QCOMPARE(translator.translate("Main", "Save"), QString("Salvar"));
+        QCOMPARE(translator.translate("Main", "Open"), QString("Abrir"));
+        QVERIFY(translator.translate("Main", "Quit").isNull());
+    }
+
+    void translatorSeesAFirstPick() {
+        // Before the first pick there is no ~/.config/omarchy to watch.
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/da.json", R"({"Save": "Gem"})"));
+        Translator translator(dir.path() + "/omarchy/language", dir.path());
+        QVERIFY(QDir(dir.path()).mkpath("omarchy"));
+        QVERIFY(write(dir.path() + "/omarchy/language", "da\n"));
+        QTRY_COMPARE(translator.translate("Main", "Save"), QString("Gem"));
+    }
+
+    void translatorPicksPluralForms() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "ru\n"));
+        QVERIFY(write(dir.path() + "/en.json", R"({"%n clips": {"one": "%n clip", "other": "%n clips"},
+                                                   "%n files": {"one": "%n file", "other": "%n files"}})"));
+        QVERIFY(write(dir.path() + "/ru.json", R"({"%n clips": {"one": "%n клип", "few": "%n клипа", "many": "%n клипов", "other": "%n клипа"}})"));
+
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 21), QString("%n клип"));
+        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 22), QString("%n клипа"));
+        QCOMPARE(translator.translate("Main", "%n clips", nullptr, 25), QString("%n клипов"));
+        // An untranslated counted string falls back to English, with English rules.
+        QCOMPARE(translator.translate("Main", "%n files", nullptr, 21), QString("%n files"));
+    }
+
+    void englishCatalogListsEveryString() {
+        // en.json is what translators work from: every text the sources
+        // translate is in it, as itself or, when counted, as its English
+        // plural forms, and nothing else is.
+        const QString sources = QFileInfo(QFINDTESTDATA("../src/Main.qml")).absolutePath();
+        QStringList problems;
+        const QMap<QString, bool> used = translatables(sources, &problems);
+        const QJsonObject english = readCatalog(sources + "/i18n/en.json");
+        for (auto it = used.begin(); it != used.end(); ++it) {
+            const QJsonValue value = english.value(it.key());
+            if (value.isUndefined())
+                problems << "missing from en.json: " + it.key();
+            else if (it.value() && (value.toObject().keys() != QStringList{"one", "other"}
+                                    || value.toObject().value("other").toString() != it.key()))
+                problems << "counted, so needs its one and other forms: " + it.key();
+            else if (!it.value() && value.toString() != it.key())
+                problems << "should be itself: " + it.key();
+        }
+        for (const QString &key : english.keys())
+            if (!used.contains(key))
+                problems << "in en.json but no source translates it: " + key;
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void catalogsMatchTheEnglishOne() {
+        // A catalog may lack a string (it shows in English meanwhile), but what
+        // it has translates something in en.json, with the same placeholders,
+        // and a counted string has every form its language uses.
+        const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
+        const QJsonObject english = readCatalog(folder + "/en.json");
+        QStringList problems;
+        for (const QFileInfo &file : QDir(folder).entryInfoList({"*.json"}, QDir::Files)) {
+            const QString code = file.completeBaseName();
+            const QJsonObject catalog = readCatalog(file.filePath());
+            if (catalog.isEmpty())
+                problems << code + ": not a JSON object, or empty";
+            // Some languages reach a form only at a million ("many" in French).
+            QSet<QString> categories{"other", Translator::pluralCategory(code, 1000000)};
+            for (long long n = 0; n <= 1000; ++n)
+                categories << Translator::pluralCategory(code, n);
+            for (auto it = catalog.begin(); it != catalog.end(); ++it) {
+                const QString where = code + ": " + it.key() + ": ";
+                const QJsonValue source = english.value(it.key());
+                if (source.isUndefined()) {
+                    problems << where + "not in en.json";
+                } else if (source.isString()) {
+                    if (!it.value().isString() || it.value().toString().isEmpty())
+                        problems << where + "needs a translation";
+                    else if (placeholders(it.value().toString()) != placeholders(it.key()))
+                        problems << where + "has other placeholders than the English";
+                } else {
+                    const QJsonObject forms = it.value().toObject();
+                    const QStringList wanted = placeholders(source.toObject().value("other").toString());
+                    for (const QString &category : categories)
+                        if (forms.value(category).toString().isEmpty())
+                            problems << where + "needs its " + category + " form";
+                    // A form other than "other" may say its number in words.
+                    for (auto form = forms.begin(); form != forms.end(); ++form) {
+                        const QStringList has = placeholders(form.value().toString());
+                        QStringList needed = wanted;
+                        if (form.key() != "other")
+                            needed.removeIf([&](const QString &p) { return p.endsWith('n') && !has.contains(p); });
+                        if (has != needed)
+                            problems << where + form.key() + " has other placeholders than the English";
+                    }
+                }
+            }
+        }
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void windowAddsConnectsAndGoesBack() {
+        // A temp language and theme, so the test never depends on the desktop's.
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        MemorySecrets secrets;
+        FakePlan plan;
+        QList<FakeSession *> made;
+        Backend backend(dir.path(), &secrets, [&](const QString &) { return made.emplaceBack(new FakeSession(plan)); });
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // An empty list says what to do, and the search bar stays hidden until / opens it.
+        auto *list = item(window->contentItem(), "list");
+        QVERIFY(list);
+        auto *search = item(window->contentItem(), "search");
+        QVERIFY(search && !search->isVisible());
+        auto *empty = item(window->contentItem(), "empty");
+        QVERIFY(empty && empty->isVisible());
+        QCOMPARE(empty->property("text").toString(), QString("No connections yet"));
+
+        // N adds a connection: an address that is none is refused, a good
+        // one saved, with the password in the keyring.
+        auto *editor = window->findChild<QObject *>("editor");
+        QVERIFY(editor);
+        QTest::keyClick(window, Qt::Key_N);
+        QTRY_VERIFY(editor->property("opened").toBool());
+        for (const QChar c : QString("my host"))
+            QTest::keyClick(window, c.toLatin1());
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(editor->property("addressRefused").toBool());
+        QCOMPARE(backend.connections()->total(), 0);
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        for (const QChar c : QString("studio.local"))
+            QTest::keyClick(window, c.toLatin1());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!editor->property("visible").toBool());
+        QCOMPARE(backend.connections()->total(), 1);
+        const QString id = backend.connections()->idAt(0);
+        QCOMPARE(backend.connections()->find(id)->protocol, QString("applehp"));
+        QCOMPARE(backend.connections()->find(id)->address, QString("studio.local"));
+        QCOMPARE(list->property("currentIndex").toInt(), 0);
+        QCOMPARE(item(window->contentItem(), "count")->property("text").toString(), QString("1 connection"));
+        QVERIFY(!search->isVisible());
+
+        // / shows search; typing filters the list, Down keeps the filter while
+        // moving back to the list, and Escape clears and hides it.
+        QTest::keyClick(window, '/');
+        QTRY_VERIFY(search->isVisible() && search->hasActiveFocus());
+        for (const QChar c : QString("zzz"))
+            QTest::keyClick(window, c.toLatin1());
+        QCOMPARE(backend.connections()->count(), 0);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_VERIFY(list->hasActiveFocus());
+        QVERIFY(search->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!search->isVisible());
+        QCOMPARE(backend.connections()->count(), 1);
+        QTest::keyClick(window, '/');
+        QTRY_VERIFY(search->isVisible() && search->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!search->isVisible() && list->hasActiveFocus());
+
+        // Enter connects, and the remote desktop takes the keyboard: a key
+        // that is the list's shortcut goes to the session instead.
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(backend.sessionId(), id);
+        QTRY_VERIFY(backend.session() && backend.session()->state() == Session::Connected);
+        auto *view = item(window->contentItem(), "remoteView");
+        QVERIFY(view);
+        QTRY_VERIFY(view->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_N);
+        QTRY_VERIFY(made.first()->seen().contains(QString("key 0 %1 1").arg(int('n'))));
+        QTRY_VERIFY(made.first()->seen().contains(QString("key 0 %1 0").arg(int('n'))));
+        QVERIFY(!editor->property("opened").toBool());
+
+        // The pointer is sent in the remote desktop's own pixels.
+        QTest::mouseMove(window, QPoint(window->width() / 2, window->height() / 2));
+        QTRY_VERIFY(made.first()->seen().filter("pointer").size() > 0);
+        const QStringList moved = made.first()->seen().filter("pointer").last().split(' ');
+        QVERIFY(qAbs(moved[1].toInt() - 32) <= 1);
+        QVERIFY(qAbs(moved[2].toInt() - 24) <= 1);
+
+        // Right Ctrl is the host key: held, it shows the window's own keys,
+        // and D with it disconnects, without either reaching the session.
+        auto *bar = item(window->contentItem(), "sessionBar");
+        QVERIFY(bar && !bar->isVisible());
+        const int sent = made.first()->seen().filter("key").size();
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Control, 105, 0xffe4);
+        QVERIFY(bar->isVisible());
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_D, 40, 'd');
+        QCOMPARE(made.first()->seen().filter("key").size(), sent);
+        QTRY_VERIFY(backend.sessionId().isEmpty());
+        QTRY_VERIFY(list->hasActiveFocus());
+
+        // Right Command is the host key of a Mac's keyboard, which has no
+        // Right Ctrl. And the pointer on the top edge shows the same bar,
+        // where a click does what the key would.
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(backend.session() && backend.session()->state() == Session::Connected);
+        QTRY_VERIFY(view->hasActiveFocus());
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Super_R, 134, 0xffec);
+        QVERIFY(bar->isVisible());
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Super_R, 134, 0xffec);
+        QVERIFY(!bar->isVisible());
+        QCOMPARE(made.last()->seen().filter("key").size(), 0);
+        QTest::mouseMove(window, QPoint(window->width() / 2, 1));
+        QTRY_VERIFY(bar->isVisible());
+        auto *disconnect = item(window->contentItem(), "barDisconnect");
+        QVERIFY(disconnect);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          disconnect->mapToScene(QPointF(disconnect->width() / 2, disconnect->height() / 2)).toPoint());
+        QTRY_VERIFY(backend.sessionId().isEmpty());
+        QTRY_VERIFY(list->hasActiveFocus());
+
+        // A connection that fails says why, R tries again, Escape goes back.
+        plan.error = "No route to host";
+        QTest::keyClick(window, Qt::Key_Return);
+        auto *error = item(window->contentItem(), "sessionError");
+        QVERIFY(error);
+        QTRY_VERIFY(error->isVisible());
+        QCOMPARE(error->property("text").toString(), QString("No route to host"));
+        QCOMPARE(item(window->contentItem(), "sessionStatus")->property("text").toString(),
+                 QString("Could not connect to studio.local"));
+        QTest::keyClick(window, Qt::Key_R);
+        QTRY_COMPARE(made.size(), 4);
+        QTRY_VERIFY(error->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(backend.sessionId().isEmpty());
+
+        // A server that asks who is signing in gets what the card is given.
+        plan = FakePlan();
+        plan.asks = true;
+        auto *question = window->findChild<QObject *>("question");
+        QVERIFY(question);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(question->property("opened").toBool());
+        for (const QChar c : QString("ada"))
+            QTest::keyClick(window, c.toLatin1());
+        QTest::keyClick(window, Qt::Key_Return);
+        for (const QChar c : QString("secret"))
+            QTest::keyClick(window, c.toLatin1());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(backend.session() && backend.session()->state() == Session::Connected);
+        QCOMPARE(made.last()->answeredUsername(), QString("ada"));
+        QCOMPARE(made.last()->answeredPassword(), QString("secret"));
+        QCOMPARE(secrets.passwords.value(id), QString("secret"));
+        QTRY_VERIFY(!question->property("visible").toBool());
+        QTRY_VERIFY(view->hasActiveFocus());
+        backend.closeSession();
+        QTRY_VERIFY(list->hasActiveFocus());
+
+        // An unknown certificate is the user's to judge: Escape declines and
+        // goes back, Enter on Trust goes on.
+        plan = FakePlan();
+        plan.showsCertificate = true;
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(question->property("opened").toBool());
+        QCOMPARE(backend.question().value("kind").toString(), QString("certificate"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(backend.sessionId().isEmpty());
+        QTRY_VERIFY(!question->property("visible").toBool());
+        QTRY_VERIFY(list->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(question->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(backend.session() && backend.session()->state() == Session::Connected);
+        // While a card is fading out, the window's shortcuts are still its.
+        QTRY_VERIFY(!question->property("visible").toBool());
+        backend.closeSession();
+        QTRY_VERIFY(list->hasActiveFocus());
+
+        // D asks before deleting; Escape keeps the connection, Enter removes it.
+        auto *removal = window->findChild<QObject *>("removal");
+        QVERIFY(removal);
+        QTest::keyClick(window, Qt::Key_D);
+        QTRY_VERIFY(removal->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!removal->property("visible").toBool());
+        QCOMPARE(backend.connections()->total(), 1);
+        QTest::keyClick(window, Qt::Key_D);
+        QTRY_VERIFY(removal->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!removal->property("visible").toBool());
+        QCOMPARE(backend.connections()->total(), 0);
+        QVERIFY(secrets.passwords.isEmpty());
+
+        auto *help = window->findChild<QObject *>("help");
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        // A Material popup animates out: `opened` drops at once, `visible` after.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+};
+
+QTEST_MAIN(JemminaTests)
+#include "jemmina_tests.moc"
