@@ -18,18 +18,27 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Install git for the checkout
-        run: pacman -Syu --noconfirm --needed git
+      - name: Install git and ssh for checkout
+        run: pacman -Syu --noconfirm --needed git openssh
 
       - uses: actions/checkout@v4
+        with:
+          path: jemmina
 
-      - name: Install the package's dependencies
-        # The package lives in omarchy-pkgs, so its PKGBUILD is the one list of what the app needs and CI reads it rather than keeping a copy.
+      - name: Checkout remmina-plugin-applehp
+        uses: actions/checkout@v4
+        with:
+          repository: yahuo/remmina-plugin-applehp
+          ssh-key: ${{ secrets.APPLEHP_DEPLOY_KEY }}
+          path: remmina-plugin-applehp
+
+      - name: Install dependencies
         run: |
-          curl -fsSL "https://raw.githubusercontent.com/omacom/omarchy-pkgs/master/pkgbuilds/${{ github.event.repository.name }}/PKGBUILD" -o "$RUNNER_TEMP/PKGBUILD"
-          source "$RUNNER_TEMP/PKGBUILD"
-          deps=("${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}")
-          pacman -S --noconfirm --needed base-devel cmake dbus "${deps[@]%%[<>=]*}"
+          pacman -S --noconfirm --needed \
+            base-devel cmake pkgconf dbus go \
+            qt6-base qt6-declarative qt6-svg qt6-wayland \
+            freerdp libvncserver libsecret ffmpeg libva libdrm \
+            wayland wayland-protocols ttf-dejavu
 
       - name: Set up a user and a locale like a desktop's
         # Root can read any file, so tests about unreadable ones need an ordinary user, with a second group for tests that change a file's group; and the container generates no locale.
@@ -37,12 +46,14 @@ jobs:
           useradd -m tester
           groupadd other
           usermod -aG other tester
-          chown -R tester .
+          chown -R tester jemmina remmina-plugin-applehp
           sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
           locale-gen
 
       - name: Build
-        run: su tester -c bin/build
+        working-directory: jemmina
+        run: runuser -u tester -- env HOME=/home/tester GOTOOLCHAIN=auto bin/build
 
       - name: Test
-        run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test'
+        working-directory: jemmina
+        run: runuser -u tester -- env HOME=/home/tester GOTOOLCHAIN=auto LANG=en_US.UTF-8 QT_QUICK_BACKEND=software dbus-run-session -- bin/test
