@@ -570,6 +570,25 @@ private:
     QByteArray m_buf;
 };
 
+// All open session windows (every top-level QQuickWindow other than the main list).
+QList<QQuickWindow *> sessionWindows(QWindow *mainWindow) {
+    QList<QQuickWindow *> result;
+    for (QWindow *w : QGuiApplication::topLevelWindows()) {
+        if (w == mainWindow)
+            continue;
+        if (auto *quick = qobject_cast<QQuickWindow *>(w); quick && quick->property("controller").isValid())
+            result << quick;
+    }
+    return result;
+}
+
+QQuickWindow *windowFor(QWindow *mainWindow, SessionController *controller) {
+    for (QQuickWindow *w : sessionWindows(mainWindow))
+        if (w->property("controller").value<QObject *>() == controller)
+            return w;
+    return nullptr;
+}
+
 // A key press or release as the desktop delivers one, with the XKB keycode
 // QTest's own key events lack.
 void sendNativeKey(QWindow *window, QEvent::Type type, int key, quint32 keycode, quint32 keysym,
@@ -670,10 +689,11 @@ private slots:
         QVERIFY(secrets.passwords.isEmpty());
         QVERIFY(backend.saveConnection({{"protocol", "omarchy"}, {"address", "desk.local:2222"}}).isEmpty());
 
-        backend.open(desk);
-        QCOMPARE(backend.sessionId(), desk);
-        QCOMPARE(backend.sessionProtocol(), QString("omarchy"));
-        QTRY_VERIFY(backend.session() && backend.session()->state() == Session::Connected);
+        auto *first = backend.open(desk);
+        QVERIFY(first);
+        QCOMPARE(first->sessionId(), desk);
+        QCOMPARE(first->sessionProtocol(), QString("omarchy"));
+        QTRY_VERIFY(first->session() && first->session()->state() == Session::Connected);
         QCOMPARE(protocols, QStringList{"omarchy"});
         const Session::Target deskTarget = made.first()->opened();
         QCOMPARE(deskTarget.host, QString("desk.local"));
@@ -683,16 +703,20 @@ private slots:
         QVERIFY(backend.connections()->find(desk)->lastUsed > 0);
         QVERIFY(backend.notice().isEmpty());
 
-        backend.open(alias);
+        auto *second = backend.open(alias);
+        QVERIFY(second && second != first);
         QTRY_COMPARE(made.size(), 2);
-        QTRY_COMPARE(backend.session()->state(), Session::Connected);
+        QTRY_VERIFY(second->session() && second->session()->state() == Session::Connected);
         QCOMPARE(made.last()->opened().host, QString("homelab"));
         QCOMPARE(made.last()->opened().port, 0);
         QVERIFY(made.last()->opened().username.isEmpty());
 
-        backend.closeSession();
-        QVERIFY(backend.sessionId().isEmpty());
-        QVERIFY(!backend.session());
+        second->closeSession();
+        QVERIFY(!backend.sessionFor(alias));
+        QCOMPARE(backend.sessionFor(desk), first);
+        QCOMPARE(first->session()->state(), Session::Connected);
+        first->closeSession();
+        QVERIFY(backend.controllers().isEmpty());
     }
 
     void searchNarrowsTheList() {
@@ -732,12 +756,13 @@ private slots:
         Backend backend(dir.path(), &secrets, [&](const QString &) { return made.emplaceBack(new FakeSession({})); });
         const QString id = backend.saveConnection(
             {{"protocol", "rdp"}, {"address", "10.0.0.5"}, {"username", "ada"}, {"domain", "CORP"}, {"password", "secret"}});
-        backend.setViewport(1600, 900, 2);
 
-        backend.open(id);
-        QCOMPARE(backend.sessionId(), id);
-        QTRY_VERIFY(backend.session());
-        QTRY_COMPARE(backend.session()->state(), Session::Connected);
+        SessionController *controller = backend.open(id);
+        QVERIFY(controller);
+        controller->setViewport(1600, 900, 2);
+        QCOMPARE(controller->sessionId(), id);
+        QTRY_VERIFY(controller->session());
+        QTRY_COMPARE(controller->session()->state(), Session::Connected);
         const Session::Target target = made.first()->opened();
         QCOMPARE(target.host, QString("10.0.0.5"));
         QCOMPARE(target.port, 3389);
@@ -748,12 +773,14 @@ private slots:
         QVERIFY(backend.connections()->find(id)->lastUsed > 0);
 
         // The window's later sizes follow, once they have settled.
-        backend.setViewport(1000, 700, 2);
+        controller->setViewport(1000, 700, 2);
         QTRY_VERIFY(made.first()->seen().contains("viewport 1000x700"));
 
-        backend.closeSession();
-        QVERIFY(backend.sessionId().isEmpty());
-        QVERIFY(!backend.session());
+        QPointer<Session> liveSession(controller->session());
+        controller->closeSession();
+        QVERIFY(backend.controllers().isEmpty());
+        QVERIFY(!backend.sessionFor(id));
+        QTRY_VERIFY(!liveSession);
     }
 
     void whatTheUserTypedIsKeptOnceItWorked() {
@@ -765,12 +792,13 @@ private slots:
         Backend backend(dir.path(), &secrets, [&](const QString &) { return made.emplaceBack(new FakeSession(plan)); });
         const QString id = backend.saveConnection({{"protocol", "applehp"}, {"address", "studio.local"}});
 
-        backend.open(id);
-        QTRY_COMPARE(backend.question().value("kind").toString(), QString("credentials"));
-        QVERIFY(backend.question().value("needsUsername").toBool());
-        backend.answerCredentials("ada", "secret", true);
-        QVERIFY(backend.question().isEmpty());
-        QTRY_COMPARE(backend.session()->state(), Session::Connected);
+        SessionController *controller = backend.open(id);
+        QVERIFY(controller);
+        QTRY_COMPARE(controller->question().value("kind").toString(), QString("credentials"));
+        QVERIFY(controller->question().value("needsUsername").toBool());
+        controller->answerCredentials("ada", "secret", true);
+        QVERIFY(controller->question().isEmpty());
+        QTRY_COMPARE(controller->session()->state(), Session::Connected);
         QCOMPARE(made.first()->answeredPassword(), QString("secret"));
         QCOMPARE(secrets.passwords.value(id), QString("secret"));
         QCOMPARE(backend.connections()->find(id)->username, QString("ada"));
@@ -784,10 +812,11 @@ private slots:
         Backend backend(dir.path(), &secrets, [&](const QString &) { return new FakeSession(plan); });
         const QString id = backend.saveConnection({{"protocol", "vnc"}, {"address", "pi.local"}});
 
-        backend.open(id);
-        QTRY_COMPARE(backend.question().value("kind").toString(), QString("credentials"));
-        backend.cancelQuestion();
-        QTRY_VERIFY(backend.sessionId().isEmpty());
+        SessionController *controller = backend.open(id);
+        QVERIFY(controller);
+        QTRY_COMPARE(controller->question().value("kind").toString(), QString("credentials"));
+        controller->cancelQuestion();
+        QTRY_VERIFY(backend.controllers().isEmpty());
         QVERIFY(secrets.passwords.isEmpty());
     }
 
@@ -801,19 +830,112 @@ private slots:
         Backend backend(dir.path(), &secrets, [&](const QString &) { return made.emplaceBack(new FakeSession(plan)); });
         const QString id = backend.saveConnection({{"protocol", "vnc"}, {"address", "pi.local"}, {"password", "stale"}});
 
-        backend.open(id);
-        QTRY_VERIFY(backend.session() && backend.session()->state() == Session::Closed);
+        SessionController *controller = backend.open(id);
+        QVERIFY(controller);
+        QTRY_VERIFY(controller->session() && controller->session()->state() == Session::Closed);
         // A failure stays on screen, to say why.
-        QCOMPARE(backend.sessionId(), id);
-        QCOMPARE(backend.session()->error(), plan.error);
+        QCOMPARE(controller->sessionId(), id);
+        QCOMPARE(controller->session()->error(), plan.error);
         QCOMPARE(made.first()->opened().password, QString("stale"));
 
         // The next try leaves the stale password out, so the session asks.
         plan = FakePlan();
-        backend.retry();
+        controller->retry();
         QTRY_COMPARE(made.size(), 2);
         QCOMPARE(made.last()->opened().password, QString());
-        QTRY_COMPARE(backend.session()->state(), Session::Connected);
+        QTRY_COMPARE(controller->session()->state(), Session::Connected);
+    }
+
+    void multipleSessionsRunAndCloseIndependently() {
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        FakePlan macPlan;
+        macPlan.asks = true;
+        FakePlan winPlan;
+        winPlan.asks = true;
+        QList<FakeSession *> made;
+        Backend backend(dir.path(), &secrets, [&](const QString &protocol) {
+            return made.emplaceBack(new FakeSession(protocol == "applehp" ? macPlan : winPlan));
+        });
+        const QString mac = backend.saveConnection({{"name", "Mac"}, {"protocol", "applehp"}, {"address", "mac.local"}});
+        const QString win = backend.saveConnection({{"name", "Windows"}, {"protocol", "rdp"}, {"address", "win.local"}});
+
+        QSignalSpy activated(&backend, &Backend::sessionActivated);
+        SessionController *macController = backend.open(mac);
+        SessionController *winController = backend.open(win);
+        QVERIFY(macController && winController && macController != winController);
+        QCOMPARE(backend.controllers().size(), 2);
+
+        // Opening an already-open connection activates it instead of starting a second session.
+        QSignalSpy macActivateRequested(macController, &SessionController::activateRequested);
+        QCOMPARE(backend.open(mac), macController);
+        QCOMPARE(backend.controllers().size(), 2);
+        QCOMPARE(activated.size(), 1);
+        QCOMPARE(macActivateRequested.size(), 1);
+
+        QTRY_COMPARE(macController->question().value("kind").toString(), QString("credentials"));
+        QTRY_COMPARE(winController->question().value("kind").toString(), QString("credentials"));
+        QCOMPARE(made.size(), 2);
+
+        // Each session answers its own credentials without disturbing the other.
+        macController->answerCredentials("ada", "mac-pass", true);
+        QTRY_COMPARE(macController->session()->state(), Session::Connected);
+        QCOMPARE(winController->question().value("kind").toString(), QString("credentials"));
+
+        winController->answerCredentials("bob", "win-pass", true);
+        QTRY_COMPARE(winController->session()->state(), Session::Connected);
+        QCOMPARE(made[0]->answeredUsername(), QString("ada"));
+        QCOMPARE(made[0]->answeredPassword(), QString("mac-pass"));
+        QCOMPARE(made[1]->answeredUsername(), QString("bob"));
+        QCOMPARE(made[1]->answeredPassword(), QString("win-pass"));
+
+        // Closing one session reclaims only that session; the other stays alive.
+        QPointer<SessionController> macCtrlGuard(macController);
+        QPointer<Session> macSessionGuard(macController->session());
+        QPointer<SessionController> winCtrlGuard(winController);
+        QPointer<Session> winSessionGuard(winController->session());
+
+        macController->closeSession();
+        QCOMPARE(backend.controllers().size(), 1);
+        QVERIFY(!backend.sessionFor(mac));
+        QCOMPARE(backend.sessionFor(win), winController);
+        QTRY_VERIFY(!macCtrlGuard && !macSessionGuard);
+        QVERIFY(winCtrlGuard && winSessionGuard);
+        QCOMPARE(winController->session()->state(), Session::Connected);
+
+        winController->closeSession();
+        QVERIFY(backend.controllers().isEmpty());
+        QTRY_VERIFY(!winCtrlGuard && !winSessionGuard);
+
+        // Editing a connection's address during async password lookup aborts the
+        // pending open rather than sending the old host's password to the new host.
+        const QString pendingId = backend.saveConnection(
+            {{"protocol", "rdp"}, {"address", "old.local"}, {"username", "alice"}, {"password", "old-pass"}});
+        const int madeBefore = made.size();
+        SessionController *pendingCtrl = backend.open(pendingId);
+        QVERIFY(pendingCtrl && !pendingCtrl->session());
+        QCOMPARE(backend.saveConnection({{"id", pendingId}, {"protocol", "rdp"}, {"address", "new.local"}, {"username", "alice"}}),
+                 pendingId);
+        QTRY_VERIFY(backend.controllers().isEmpty());
+        QCOMPARE(made.size(), madeBefore);
+
+        // Editing a connection's address while its session is waiting for credentials
+        // keeps the live session's original title and avoids saving its credentials
+        // under the edited target.
+        const QString hostId = backend.saveConnection({{"protocol", "applehp"}, {"address", "old.local"}});
+        SessionController *hostCtrl = backend.open(hostId);
+        QVERIFY(hostCtrl);
+        QTRY_COMPARE(hostCtrl->question().value("kind").toString(), QString("credentials"));
+        QCOMPARE(hostCtrl->sessionTitle(), QString("old.local"));
+
+        backend.saveConnection({{"id", hostId}, {"protocol", "applehp"}, {"address", "new.local"}});
+        QCOMPARE(hostCtrl->sessionTitle(), QString("old.local"));
+        hostCtrl->answerCredentials("eve", "old-pass", true);
+        QTRY_COMPARE(hostCtrl->session()->state(), Session::Connected);
+        QVERIFY(!secrets.passwords.contains(hostId));
+        QVERIFY(backend.connections()->find(hostId)->username.isEmpty());
+        hostCtrl->closeSession();
+        QVERIFY(backend.controllers().isEmpty());
     }
 
     void vncShowsTheDesktopAndTakesInput() {
@@ -1400,159 +1522,188 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!search->isVisible() && list->hasActiveFocus());
 
-        // Enter connects, and the remote desktop takes the keyboard: a key
-        // that is the list's shortcut goes to the session instead.
-        QTest::keyClick(window, Qt::Key_Return);
-        QCOMPARE(backend.sessionId(), id);
-        QTRY_VERIFY(backend.session() && backend.session()->state() == Session::Connected);
-        auto *view = item(window->contentItem(), "remoteView");
+        auto openSessionWindow = [&](const QString &connectionId) -> QQuickWindow * {
+            window->requestActivate();
+            if (!QTest::qWaitForWindowActive(window))
+                return nullptr;
+            QTest::keyClick(window, Qt::Key_Return);
+            SessionController *controller = backend.sessionFor(connectionId);
+            if (!controller)
+                return nullptr;
+            QQuickWindow *sessionWin = windowFor(window, controller);
+            if (!sessionWin)
+                return nullptr;
+            if (!QTest::qWaitForWindowExposed(sessionWin))
+                return nullptr;
+            sessionWin->requestActivate();
+            if (!QTest::qWaitForWindowActive(sessionWin))
+                return nullptr;
+            return sessionWin;
+        };
+
+        // Enter opens an independent session window while the list window stays
+        // on the connection list; the remote desktop takes its window's keyboard.
+        QQuickWindow *sessionWin = openSessionWindow(id);
+        QVERIFY(sessionWin);
+        QCOMPARE(sessionWin->transientParent(), nullptr);
+        QVERIFY(list->isVisible());
+        SessionController *controller = backend.sessionFor(id);
+        QVERIFY(controller);
+        QTRY_VERIFY(controller->session() && controller->session()->state() == Session::Connected);
+        auto *view = item(sessionWin->contentItem(), "remoteView");
         QVERIFY(view);
         QTRY_VERIFY(view->hasActiveFocus());
-        QTest::keyClick(window, Qt::Key_N);
+        QTest::keyClick(sessionWin, Qt::Key_N);
         QTRY_VERIFY(made.first()->seen().contains(QString("key 0 %1 1").arg(int('n'))));
         QTRY_VERIFY(made.first()->seen().contains(QString("key 0 %1 0").arg(int('n'))));
         QVERIFY(!editor->property("opened").toBool());
 
         // The pointer is sent in the remote desktop's own pixels.
-        QTest::mouseMove(window, QPoint(window->width() / 2, window->height() / 2));
+        QTest::mouseMove(sessionWin, QPoint(sessionWin->width() / 2, sessionWin->height() / 2));
         QTRY_VERIFY(made.first()->seen().filter("pointer").size() > 0);
         const QStringList moved = made.first()->seen().filter("pointer").last().split(' ');
         QVERIFY(qAbs(moved[1].toInt() - 32) <= 1);
         QVERIFY(qAbs(moved[2].toInt() - 24) <= 1);
 
         // Right Ctrl is the host key: held, it shows the window's own keys,
-        // and D with it disconnects, without either reaching the session.
-        auto *bar = item(window->contentItem(), "sessionBar");
+        // and D with it disconnects and closes the session window.
+        auto *bar = item(sessionWin->contentItem(), "sessionBar");
         QVERIFY(bar && !bar->isVisible());
         const int sent = made.first()->seen().filter("key").size();
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Control, 105, 0xffe4);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Control, 105, 0xffe4);
         QVERIFY(bar->isVisible());
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_D, 40, 'd');
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_D, 40, 'd');
         QCOMPARE(made.first()->seen().filter("key").size(), sent);
-        QTRY_VERIFY(backend.sessionId().isEmpty());
-        QTRY_VERIFY(list->hasActiveFocus());
+        QTRY_VERIFY(backend.controllers().isEmpty());
+        QTRY_VERIFY(sessionWindows(window).isEmpty());
 
         // Right Command is the host key of a Mac's keyboard, which has no
         // Right Ctrl. And the pointer on the top edge shows the same bar,
         // where a click does what the key would.
-        QTest::keyClick(window, Qt::Key_Return);
-        QTRY_VERIFY(backend.session() && backend.session()->state() == Session::Connected);
+        sessionWin = openSessionWindow(id);
+        QVERIFY(sessionWin);
+        controller = backend.sessionFor(id);
+        QVERIFY(controller);
+        QTRY_VERIFY(controller->session() && controller->session()->state() == Session::Connected);
+        view = item(sessionWin->contentItem(), "remoteView");
+        bar = item(sessionWin->contentItem(), "sessionBar");
+        QVERIFY(view && bar);
         QTRY_VERIFY(view->hasActiveFocus());
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Super_R, 134, 0xffec);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Super_R, 134, 0xffec);
         QVERIFY(bar->isVisible());
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Super_R, 134, 0xffec);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Super_R, 134, 0xffec);
         QVERIFY(!bar->isVisible());
         QCOMPARE(made.last()->seen().filter("key").size(), 0);
         // Shift+Esc releases local shortcuts, lets go of held remote keys, and
         // keeps the bar up until the user clicks the desktop or presses it again.
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
         QTRY_VERIFY(made.last()->seen().contains("key 50 65505 1"));
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
         QVERIFY(view->property("shortcutsReleased").toBool());
         QVERIFY(bar->isVisible());
         QTRY_VERIFY(made.last()->seen().contains("key 50 65505 0"));
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
         const int keysBeforeReleasedInput = made.last()->seen().filter("key").size();
         const int pointersBeforeReleasedInput = made.last()->seen().filter("pointer").size();
         // While released, input does not reach the remote (including a Super
         // press whose release the compositor consumes, as with Super+F).
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Super_L, 133, 0xffeb);
-        QTest::keyClick(window, Qt::Key_A);
-        QTest::mouseMove(window, QPoint(window->width() / 2, window->height() / 2));
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Super_L, 133, 0xffeb);
+        QTest::keyClick(sessionWin, Qt::Key_A);
+        QTest::mouseMove(sessionWin, QPoint(sessionWin->width() / 2, sessionWin->height() / 2));
         QCOMPARE(made.last()->seen().filter("key").size(), keysBeforeReleasedInput);
         QCOMPARE(made.last()->seen().filter("pointer").size(), pointersBeforeReleasedInput);
         // Clicking the desktop recaptures without forwarding a stray click.
-        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, QPoint(window->width() / 2, window->height() / 2));
+        QTest::mouseClick(sessionWin, Qt::LeftButton, Qt::NoModifier, QPoint(sessionWin->width() / 2, sessionWin->height() / 2));
         QVERIFY(!view->property("shortcutsReleased").toBool());
         QVERIFY(!bar->isVisible());
         QCOMPARE(made.last()->seen().filter("pointer").size(), pointersBeforeReleasedInput);
         // A fresh Super press and release both reach the remote cleanly.
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Super_L, 133, 0xffeb);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Super_L, 133, 0xffeb);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Super_L, 133, 0xffeb);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Super_L, 133, 0xffeb);
         QTRY_VERIFY(made.last()->seen().contains("key 133 65515 1"));
         QTRY_VERIFY(made.last()->seen().contains("key 133 65515 0"));
         // Shift+Esc also recaptures, without leaking Esc or Shift releases.
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
         QVERIFY(view->property("shortcutsReleased").toBool());
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
         QTRY_COMPARE(made.last()->seen().filter("key 50 65505 0").size(), 2);
         const int keysBeforeSecondToggle = made.last()->seen().filter("key").size();
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
         QVERIFY(!view->property("shortcutsReleased").toBool());
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
         QTest::qWait(50);
         QCOMPARE(made.last()->seen().filter("key").size(), keysBeforeSecondToggle);
 
         // Releasing while dragging releases the mouse button at the drag point,
         // and moving/releasing locally afterwards sends no further pointer events.
-        const QPoint center(window->width() / 2, window->height() / 2);
+        const QPoint center(sessionWin->width() / 2, sessionWin->height() / 2);
         const auto lastPointer = [&] {
             const auto pointers = made.last()->seen().filter("pointer");
             return pointers.isEmpty() ? QString() : pointers.last();
         };
-        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, center);
+        QTest::mousePress(sessionWin, Qt::LeftButton, Qt::NoModifier, center);
         QTRY_VERIFY(lastPointer().endsWith(" 1"));
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
         QVERIFY(view->property("shortcutsReleased").toBool());
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
         QTRY_VERIFY(lastPointer().endsWith(" 0"));
         const int pointersAfterDragRelease = made.last()->seen().filter("pointer").size();
-        QTest::mouseMove(window, QPoint(window->width() / 4, window->height() / 4));
-        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, QPoint(window->width() / 4, window->height() / 4));
+        QTest::mouseMove(sessionWin, QPoint(sessionWin->width() / 4, sessionWin->height() / 4));
+        QTest::mouseRelease(sessionWin, Qt::LeftButton, Qt::NoModifier, QPoint(sessionWin->width() / 4, sessionWin->height() / 4));
         QTest::qWait(50);
         QCOMPARE(made.last()->seen().filter("pointer").size(), pointersAfterDragRelease);
         // Holding a key while released, recapturing, and auto-repeating it
         // (including Qt's paired auto-repeat release+press) does not leak.
         const int keysBeforeLocalHold = made.last()->seen().filter("key").size();
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Down, 116, 0xff54);
-        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Down, 116, 0xff54);
+        QTest::mouseClick(sessionWin, Qt::LeftButton, Qt::NoModifier, center);
         QVERIFY(!view->property("shortcutsReleased").toBool());
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Down, 116, 0xff54, Qt::NoModifier, true);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Down, 116, 0xff54, Qt::NoModifier, true);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Down, 116, 0xff54);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Down, 116, 0xff54, Qt::NoModifier, true);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Down, 116, 0xff54, Qt::NoModifier, true);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Down, 116, 0xff54);
         QTest::qWait(50);
         QCOMPARE(made.last()->seen().filter("key").size(), keysBeforeLocalHold);
         // Holding Shift+Esc across an auto-repeat recapture does not leak Esc.
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
         QVERIFY(view->property("shortcutsReleased").toBool());
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
         QTest::qWait(50);
         const int keysBeforeRepeatToggle = made.last()->seen().filter("key").size();
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
         QVERIFY(!view->property("shortcutsReleased").toBool());
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier, true);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier, true);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier, true);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier, true);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
         QTest::qWait(50);
         QCOMPARE(made.last()->seen().filter("key").size(), keysBeforeRepeatToggle);
         // Chording another mouse button while the recapture button is still held
         // only sends the newly pressed button, never the swallowed recapture button.
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
         QVERIFY(view->property("shortcutsReleased").toBool());
         QTest::qWait(50);
         const int pointersBeforeChord = made.last()->seen().filter("pointer").size();
-        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, center);
+        QTest::mousePress(sessionWin, Qt::LeftButton, Qt::NoModifier, center);
         QVERIFY(!view->property("shortcutsReleased").toBool());
-        QTest::mousePress(window, Qt::RightButton, Qt::NoModifier, center);
-        QTest::mouseRelease(window, Qt::RightButton, Qt::NoModifier, center);
-        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, center);
+        QTest::mousePress(sessionWin, Qt::RightButton, Qt::NoModifier, center);
+        QTest::mouseRelease(sessionWin, Qt::RightButton, Qt::NoModifier, center);
+        QTest::mouseRelease(sessionWin, Qt::LeftButton, Qt::NoModifier, center);
         // Once A arrives, the session has processed the entire chord. Qt may
         // also send hover moves, so compare only changes in button state.
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_A, 38, 'a');
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_A, 38, 'a');
         QTRY_COMPARE(made.last()->seen().filter("key 38 97 1").size(), 1);
         QList<int> buttonStates{Qt::NoButton};
         const QStringList chordEvents = made.last()->seen().filter("pointer").mid(pointersBeforeChord);
@@ -1564,148 +1715,173 @@ private slots:
         QCOMPARE(buttonStates, QList<int>({Qt::NoButton, Qt::RightButton, Qt::NoButton}));
         // Holding A across Shift+Esc release and recapture does not send a
         // duplicate A release after releaseKeys() already released it.
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
         QTRY_COMPARE(made.last()->seen().filter("key 38 97 0").size(), 1);
-        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+        QTest::mouseClick(sessionWin, Qt::LeftButton, Qt::NoModifier, center);
         QVERIFY(!view->property("shortcutsReleased").toBool());
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_A, 38, 'a');
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_A, 38, 'a');
         QTest::qWait(50);
         QCOMPARE(made.last()->seen().filter("key 38 97 0").size(), 1);
         // Pressing Esc before Shift forwards Esc release even while Shift is down.
         const int shiftUps = made.last()->seen().filter("key 50 65505 0").size();
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
         QTRY_VERIFY(made.last()->seen().contains("key 9 65307 1"));
         QTRY_VERIFY(made.last()->seen().contains("key 9 65307 0"));
 
         // In released state, modified D (Super+D, Right Ctrl+Shift+D) and
         // AltGr+Del do not misfire, and releasing Right Ctrl before F across
         // recapture does not leak F release, while bare D disconnects directly.
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
         QVERIFY(view->property("shortcutsReleased").toBool());
         // Wait for both Shift releases before counting input in released mode.
         QTRY_COMPARE(made.last()->seen().filter("key 50 65505 0").size(), shiftUps + 2);
         const int keysBeforeBareDisconnect = made.last()->seen().filter("key").size();
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_D, 40, 'd', Qt::MetaModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_D, 40, 'd', Qt::MetaModifier);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Control, 105, 0xffe4);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1, Qt::ControlModifier);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_D, 40, 'D', Qt::ControlModifier | Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_D, 40, 'D', Qt::ControlModifier | Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1, Qt::ControlModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Control, 105, 0xffe4);
-        QVERIFY(!backend.sessionId().isEmpty());
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_D, 40, 'd', Qt::MetaModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_D, 40, 'd', Qt::MetaModifier);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Control, 105, 0xffe4);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1, Qt::ControlModifier);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_D, 40, 'D', Qt::ControlModifier | Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_D, 40, 'D', Qt::ControlModifier | Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1, Qt::ControlModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Control, 105, 0xffe4);
+        QVERIFY(backend.sessionFor(id) == controller);
         // AltGr+Del where Qt reports Delete with NoModifier must not fire.
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_AltGr, 108, 0xfe03);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Delete, 119, 0xffff, Qt::NoModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Delete, 119, 0xffff, Qt::NoModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_AltGr, 108, 0xfe03);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_AltGr, 108, 0xfe03);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Delete, 119, 0xffff, Qt::NoModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Delete, 119, 0xffff, Qt::NoModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_AltGr, 108, 0xfe03);
         QTest::qWait(50);
         QCOMPARE(made.last()->seen().filter("key").size(), keysBeforeBareDisconnect);
         // Right Ctrl+F in released state followed by recapture before F up does not leak F up.
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Control, 105, 0xffe4);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_F, 41, 'f', Qt::ControlModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Control, 105, 0xffe4);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Control, 105, 0xffe4);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_F, 41, 'f', Qt::ControlModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Control, 105, 0xffe4);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
         QVERIFY(!view->property("shortcutsReleased").toBool());
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_F, 41, 'f');
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_F, 41, 'f');
         QTest::qWait(50);
         QCOMPARE(made.last()->seen().filter("key").size(), keysBeforeBareDisconnect);
         // Release again and press bare D to disconnect directly.
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
         QTRY_COMPARE(made.last()->seen().filter("key").size(), keysBeforeBareDisconnect + 2);
         const int keysBeforeFinalBareD = made.last()->seen().filter("key").size();
-        sendNativeKey(window, QEvent::KeyPress, Qt::Key_D, 40, 'd');
-        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_D, 40, 'd');
+        sendNativeKey(sessionWin, QEvent::KeyPress, Qt::Key_D, 40, 'd');
+        sendNativeKey(sessionWin, QEvent::KeyRelease, Qt::Key_D, 40, 'd');
         QCOMPARE(made.last()->seen().filter("key").size(), keysBeforeFinalBareD);
-        QTRY_VERIFY(backend.sessionId().isEmpty());
-        QTRY_VERIFY(list->hasActiveFocus());
+        QTRY_VERIFY(backend.controllers().isEmpty());
+        QTRY_VERIFY(sessionWindows(window).isEmpty());
 
         // Reconnect once more to test top-edge hover bar clicking.
-        QTest::keyClick(window, Qt::Key_Return);
-        QTRY_VERIFY(backend.session() && backend.session()->state() == Session::Connected);
+        sessionWin = openSessionWindow(id);
+        QVERIFY(sessionWin);
+        controller = backend.sessionFor(id);
+        QVERIFY(controller);
+        QTRY_VERIFY(controller->session() && controller->session()->state() == Session::Connected);
+        view = item(sessionWin->contentItem(), "remoteView");
+        bar = item(sessionWin->contentItem(), "sessionBar");
+        QVERIFY(view && bar);
         QTRY_VERIFY(view->hasActiveFocus());
-        QTest::mouseMove(window, QPoint(window->width() / 2, 1));
+        QTest::mouseMove(sessionWin, QPoint(sessionWin->width() / 2, 1));
         QTRY_VERIFY(bar->isVisible());
-        auto *disconnect = item(window->contentItem(), "barDisconnect");
+        auto *disconnect = item(sessionWin->contentItem(), "barDisconnect");
         QVERIFY(disconnect);
-        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+        QTest::mouseClick(sessionWin, Qt::LeftButton, Qt::NoModifier,
                           disconnect->mapToScene(QPointF(disconnect->width() / 2, disconnect->height() / 2)).toPoint());
-        QTRY_VERIFY(backend.sessionId().isEmpty());
-        QTRY_VERIFY(list->hasActiveFocus());
+        QTRY_VERIFY(backend.controllers().isEmpty());
+        QTRY_VERIFY(sessionWindows(window).isEmpty());
 
-        // A connection that fails says why, R tries again, Escape goes back.
+        // A connection that fails says why, R tries again, Escape closes the window.
         plan.error = "No route to host";
-        QTest::keyClick(window, Qt::Key_Return);
-        auto *error = item(window->contentItem(), "sessionError");
+        sessionWin = openSessionWindow(id);
+        QVERIFY(sessionWin);
+        auto *error = item(sessionWin->contentItem(), "sessionError");
         QVERIFY(error);
         QTRY_VERIFY(error->isVisible());
         QCOMPARE(error->property("text").toString(), QString("No route to host"));
-        QCOMPARE(item(window->contentItem(), "sessionStatus")->property("text").toString(),
+        QCOMPARE(item(sessionWin->contentItem(), "sessionStatus")->property("text").toString(),
                  QString("Could not connect to studio.local"));
-        QTest::keyClick(window, Qt::Key_R);
+        QTest::keyClick(sessionWin, Qt::Key_R);
         QTRY_COMPARE(made.size(), 5);
         QTRY_VERIFY(error->isVisible());
-        QTest::keyClick(window, Qt::Key_Escape);
-        QVERIFY(backend.sessionId().isEmpty());
+        QTest::keyClick(sessionWin, Qt::Key_Escape);
+        QTRY_VERIFY(backend.controllers().isEmpty());
+        QTRY_VERIFY(sessionWindows(window).isEmpty());
 
         // A server that asks who is signing in gets what the card is given.
         plan = FakePlan();
         plan.asks = true;
-        auto *question = window->findChild<QObject *>("question");
+        sessionWin = openSessionWindow(id);
+        QVERIFY(sessionWin);
+        controller = backend.sessionFor(id);
+        QVERIFY(controller);
+        auto *question = sessionWin->findChild<QObject *>("question");
         QVERIFY(question);
-        QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(question->property("opened").toBool());
         for (const QChar c : QString("ada"))
-            QTest::keyClick(window, c.toLatin1());
-        QTest::keyClick(window, Qt::Key_Return);
+            QTest::keyClick(sessionWin, c.toLatin1());
+        QTest::keyClick(sessionWin, Qt::Key_Return);
         for (const QChar c : QString("secret"))
-            QTest::keyClick(window, c.toLatin1());
-        QTest::keyClick(window, Qt::Key_Return);
-        QTRY_VERIFY(backend.session() && backend.session()->state() == Session::Connected);
+            QTest::keyClick(sessionWin, c.toLatin1());
+        QTest::keyClick(sessionWin, Qt::Key_Return);
+        QTRY_VERIFY(controller->session() && controller->session()->state() == Session::Connected);
         QCOMPARE(made.last()->answeredUsername(), QString("ada"));
         QCOMPARE(made.last()->answeredPassword(), QString("secret"));
         QCOMPARE(secrets.passwords.value(id), QString("secret"));
         QTRY_VERIFY(!question->property("visible").toBool());
+        view = item(sessionWin->contentItem(), "remoteView");
+        QVERIFY(view);
         QTRY_VERIFY(view->hasActiveFocus());
-        backend.closeSession();
-        QTRY_VERIFY(list->hasActiveFocus());
+        controller->closeSession();
+        QTRY_VERIFY(backend.controllers().isEmpty());
+        QTRY_VERIFY(sessionWindows(window).isEmpty());
 
         // An unknown certificate is the user's to judge: Escape declines and
-        // goes back, Enter on Trust goes on.
+        // closes the window, Enter on Trust goes on.
         plan = FakePlan();
         plan.showsCertificate = true;
-        QTest::keyClick(window, Qt::Key_Return);
+        sessionWin = openSessionWindow(id);
+        QVERIFY(sessionWin);
+        controller = backend.sessionFor(id);
+        QVERIFY(controller);
+        question = sessionWin->findChild<QObject *>("question");
+        QVERIFY(question);
         QTRY_VERIFY(question->property("opened").toBool());
-        QCOMPARE(backend.question().value("kind").toString(), QString("certificate"));
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(backend.sessionId().isEmpty());
-        QTRY_VERIFY(!question->property("visible").toBool());
-        QTRY_VERIFY(list->hasActiveFocus());
-        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(controller->question().value("kind").toString(), QString("certificate"));
+        QTest::keyClick(sessionWin, Qt::Key_Escape);
+        QTRY_VERIFY(backend.controllers().isEmpty());
+        QTRY_VERIFY(sessionWindows(window).isEmpty());
+        sessionWin = openSessionWindow(id);
+        QVERIFY(sessionWin);
+        controller = backend.sessionFor(id);
+        QVERIFY(controller);
+        question = sessionWin->findChild<QObject *>("question");
+        QVERIFY(question);
         QTRY_VERIFY(question->property("opened").toBool());
-        QTest::keyClick(window, Qt::Key_Return);
-        QTRY_VERIFY(backend.session() && backend.session()->state() == Session::Connected);
-        // While a card is fading out, the window's shortcuts are still its.
+        QTest::keyClick(sessionWin, Qt::Key_Return);
+        QTRY_VERIFY(controller->session() && controller->session()->state() == Session::Connected);
         QTRY_VERIFY(!question->property("visible").toBool());
-        backend.closeSession();
-        QTRY_VERIFY(list->hasActiveFocus());
+        controller->closeSession();
+        QTRY_VERIFY(backend.controllers().isEmpty());
+        QTRY_VERIFY(sessionWindows(window).isEmpty());
 
         // D asks before deleting; Escape keeps the connection, Enter removes it.
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
         auto *removal = window->findChild<QObject *>("removal");
         QVERIFY(removal);
         QTest::keyClick(window, Qt::Key_D);
@@ -1766,6 +1942,8 @@ private slots:
 
         auto *list = item(window->contentItem(), "list");
         QVERIFY(list);
+        QTRY_COMPARE(list->width(), 880.0);
+        QCOMPARE(list->mapToScene(QPointF()).x(), (window->width() - list->width()) / 2);
         auto rowAt = [&](int index) -> QQuickItem * {
             QQuickItem *delegate = nullptr;
             QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, delegate), Q_ARG(int, index));
@@ -1820,6 +1998,199 @@ private slots:
         QCOMPARE(item(editorContent, "nameField")->property("text").toString(), QString());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!editor->property("visible").toBool());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void multipleSessionWindowsWorkIndependently() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        MemorySecrets secrets;
+        FakePlan macPlan;
+        macPlan.asks = true;
+        FakePlan winPlan;
+        winPlan.asks = true;
+        QList<FakeSession *> made;
+        Backend backend(dir.path(), &secrets, [&](const QString &protocol) {
+            return made.emplaceBack(new FakeSession(protocol == "applehp" ? macPlan : winPlan));
+        });
+        const QString macId = backend.saveConnection({{"name", "Mac"}, {"protocol", "applehp"}, {"address", "mac.local"}});
+        const QString winId = backend.saveConnection({{"name", "Windows"}, {"protocol", "rdp"}, {"address", "win.local"}});
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *mainWin = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(mainWin);
+        QVERIFY(QTest::qWaitForWindowExposed(mainWin));
+        mainWin->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(mainWin));
+
+        // Open Mac (row 0) and Windows (row 1) from the list without losing the list.
+        QTest::keyClick(mainWin, Qt::Key_Return);
+        SessionController *macCtrl = backend.sessionFor(macId);
+        QVERIFY(macCtrl);
+        QQuickWindow *macWin = windowFor(mainWin, macCtrl);
+        QVERIFY(macWin);
+        QVERIFY(QTest::qWaitForWindowExposed(macWin));
+        QCOMPARE(macWin->transientParent(), nullptr);
+        QCOMPARE(macWin->title(), QString("Mac – Jemmina"));
+
+        // Re-opening Mac activates its existing window instead of creating another.
+        mainWin->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(mainWin));
+        QTest::keyClick(mainWin, Qt::Key_Return);
+        QCOMPARE(backend.controllers().size(), 1);
+        QCOMPARE(sessionWindows(mainWin).size(), 1);
+        QCOMPARE(backend.sessionFor(macId), macCtrl);
+
+        // Select Windows in the list and open a second independent session window.
+        mainWin->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(mainWin));
+        QTest::keyClick(mainWin, Qt::Key_Down);
+        QTest::keyClick(mainWin, Qt::Key_Return);
+        SessionController *winCtrl = backend.sessionFor(winId);
+        QVERIFY(winCtrl);
+        QQuickWindow *winWin = windowFor(mainWin, winCtrl);
+        QVERIFY(winWin && winWin != macWin);
+        QVERIFY(QTest::qWaitForWindowExposed(winWin));
+        QCOMPARE(winWin->transientParent(), nullptr);
+        QCOMPARE(winWin->title(), QString("Windows – Jemmina"));
+        QCOMPARE(sessionWindows(mainWin).size(), 2);
+        QCOMPARE(made.size(), 2);
+
+        // Both windows show their own credential cards and answer independently.
+        auto *macQuestion = macWin->findChild<QObject *>("question");
+        auto *winQuestion = winWin->findChild<QObject *>("question");
+        QVERIFY(macQuestion && winQuestion);
+        QTRY_VERIFY(macQuestion->property("opened").toBool());
+        QTRY_VERIFY(winQuestion->property("opened").toBool());
+
+        macWin->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(macWin));
+        for (const QChar c : QString("ada"))
+            QTest::keyClick(macWin, c.toLatin1());
+        QTest::keyClick(macWin, Qt::Key_Return);
+        for (const QChar c : QString("macpw"))
+            QTest::keyClick(macWin, c.toLatin1());
+        QTest::keyClick(macWin, Qt::Key_Return);
+        QTRY_VERIFY(macCtrl->session() && macCtrl->session()->state() == Session::Connected);
+        QVERIFY(winQuestion->property("opened").toBool());
+
+        winWin->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(winWin));
+        for (const QChar c : QString("bob"))
+            QTest::keyClick(winWin, c.toLatin1());
+        QTest::keyClick(winWin, Qt::Key_Return);
+        for (const QChar c : QString("winpw"))
+            QTest::keyClick(winWin, c.toLatin1());
+        QTest::keyClick(winWin, Qt::Key_Return);
+        QTRY_VERIFY(winCtrl->session() && winCtrl->session()->state() == Session::Connected);
+        QCOMPARE(made[0]->answeredUsername(), QString("ada"));
+        QCOMPARE(made[0]->answeredPassword(), QString("macpw"));
+        QCOMPARE(made[1]->answeredUsername(), QString("bob"));
+        QCOMPARE(made[1]->answeredPassword(), QString("winpw"));
+
+        // Each window routes keyboard input solely to its own remote session.
+        auto *macView = item(macWin->contentItem(), "remoteView");
+        auto *winView = item(winWin->contentItem(), "remoteView");
+        QVERIFY(macView && winView);
+
+        macWin->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(macWin));
+        QTRY_VERIFY(macView->hasActiveFocus());
+        QTest::keyClick(macWin, Qt::Key_A);
+        QTRY_VERIFY(made[0]->seen().contains(QString("key 0 %1 1").arg(int('a'))));
+        QVERIFY(!made[1]->seen().contains(QString("key 0 %1 1").arg(int('a'))));
+
+        winWin->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(winWin));
+        QTRY_VERIFY(winView->hasActiveFocus());
+        QTest::keyClick(winWin, Qt::Key_B);
+        QTRY_VERIFY(made[1]->seen().contains(QString("key 0 %1 1").arg(int('b'))));
+        QVERIFY(!made[0]->seen().contains(QString("key 0 %1 1").arg(int('b'))));
+
+        // Local shortcuts and the physical viewport belong to just this window.
+        winWin->resize(960, 600);
+        const qreal ratio = winWin->effectiveDevicePixelRatio();
+        const QString viewport = QString("viewport %1x%2").arg(qRound(960 * ratio)).arg(qRound(600 * ratio));
+        QTRY_VERIFY(made[1]->seen().contains(viewport));
+        QVERIFY(!made[0]->seen().contains(viewport));
+        QTest::keyClick(winWin, Qt::Key_Escape, Qt::ShiftModifier);
+        QVERIFY(winView->property("shortcutsReleased").toBool());
+        QVERIFY(!macView->property("shortcutsReleased").toBool());
+        QTest::keyClick(winWin, Qt::Key_F);
+        QTRY_COMPARE(winWin->visibility(), QWindow::FullScreen);
+        QCOMPARE(macWin->visibility(), QWindow::Windowed);
+        QTest::keyClick(winWin, Qt::Key_F);
+        QTRY_COMPARE(winWin->visibility(), QWindow::Windowed);
+        QTest::keyClick(winWin, Qt::Key_Escape, Qt::ShiftModifier);
+        QVERIFY(!winView->property("shortcutsReleased").toBool());
+
+        // Closing the main list window keeps open session windows alive; the app
+        // only exits via lastWindowClosed once the last remaining window closes.
+        auto visibleTopLevelCount = [] {
+            int count = 0;
+            for (QWindow *w : QGuiApplication::topLevelWindows())
+                if (w->isVisible())
+                    ++count;
+            return count;
+        };
+        QSignalSpy lastClosed(qGuiApp, &QGuiApplication::lastWindowClosed);
+        QVERIFY(QGuiApplication::quitOnLastWindowClosed());
+        mainWin->close();
+        QVERIFY(!mainWin->isVisible());
+        QCOMPARE(visibleTopLevelCount(), 2);
+        QCOMPARE(lastClosed.size(), 0);
+        QVERIFY(macWin->isVisible() && winWin->isVisible());
+        QCOMPARE(backend.controllers().size(), 2);
+
+        // Closing Mac window via WM close destroys only Mac; Windows stays live.
+        QPointer<QQuickWindow> macWinGuard(macWin);
+        QPointer<SessionController> macCtrlGuard(macCtrl);
+        QPointer<Session> macSessionGuard(macCtrl->session());
+        macWin->close();
+        QTRY_VERIFY(!macWinGuard && !macCtrlGuard && !macSessionGuard);
+        QCOMPARE(visibleTopLevelCount(), 1);
+        QCOMPARE(lastClosed.size(), 0);
+        QVERIFY(winWin->isVisible());
+        QCOMPARE(backend.controllers().size(), 1);
+        QCOMPARE(winCtrl->session()->state(), Session::Connected);
+
+        winWin->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(winWin));
+        QTest::keyClick(winWin, Qt::Key_C);
+        QTRY_VERIFY(made[1]->seen().contains(QString("key 0 %1 1").arg(int('c'))));
+
+        // Disconnecting the final session window closes it and quits the app.
+        QPointer<QQuickWindow> winWinGuard(winWin);
+        QPointer<SessionController> winCtrlGuard(winCtrl);
+        QPointer<Session> winSessionGuard(winCtrl->session());
+        QTimer guard;
+        guard.setSingleShot(true);
+        connect(&guard, &QTimer::timeout, qGuiApp, [] { QCoreApplication::exit(1); });
+        guard.start(5000);
+        QTimer::singleShot(0, winWin, [winWin] {
+            sendNativeKey(winWin, QEvent::KeyPress, Qt::Key_Control, 105, 0xffe4);
+            sendNativeKey(winWin, QEvent::KeyPress, Qt::Key_D, 40, 'd');
+        });
+        QCOMPARE(QCoreApplication::exec(), 0);
+        guard.stop();
+        QCOMPARE(lastClosed.size(), 1);
+        QCOMPARE(visibleTopLevelCount(), 0);
+        QTRY_VERIFY(!winWinGuard && !winCtrlGuard && !winSessionGuard);
+        QVERIFY(backend.controllers().isEmpty());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

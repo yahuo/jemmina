@@ -10,7 +10,9 @@ import Jemmina
 Item {
     id: page
 
-    readonly property var session: backend.session
+    property QtObject controller: null
+
+    readonly property var session: controller ? controller.session : null
     readonly property bool connected: session !== null && session.state === Session.Connected
     readonly property bool failed: session !== null && session.state === Session.Closed
     readonly property color dim: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.6)
@@ -26,8 +28,8 @@ Item {
     // integer buffer scale on Wayland.
     readonly property real pixelRatio: Window.window ? Window.window.devicePixelRatio : Screen.devicePixelRatio
     function reportViewport() {
-        if (width > 0 && height > 0)
-            backend.setViewport(Math.round(width * pixelRatio), Math.round(height * pixelRatio), pixelRatio)
+        if (controller && width > 0 && height > 0)
+            controller.setViewport(Math.round(width * pixelRatio), Math.round(height * pixelRatio), pixelRatio)
     }
     onWidthChanged: reportViewport()
     onHeightChanged: reportViewport()
@@ -69,8 +71,8 @@ Item {
                 objectName: "sessionStatus"
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
-                text: page.failed ? qsTr("Could not connect to %1").arg(backend.sessionTitle)
-                                  : qsTr("Connecting to %1").arg(backend.sessionTitle)
+                text: page.failed ? qsTr("Could not connect to %1").arg(page.controller ? page.controller.sessionTitle : "")
+                                  : qsTr("Connecting to %1").arg(page.controller ? page.controller.sessionTitle : "")
                 font.pixelSize: 20
                 wrapMode: Text.Wrap
             }
@@ -96,9 +98,9 @@ Item {
     function act(key) {
         if (key === Qt.Key_F)
             page.fullScreenToggled()
-        else if (key === Qt.Key_D)
-            backend.closeSession()
-        else if (key === Qt.Key_Delete && backend.sessionProtocol !== "applehp")
+        else if (key === Qt.Key_D && page.controller)
+            page.controller.closeSession()
+        else if (key === Qt.Key_Delete && page.controller && page.controller.sessionProtocol !== "applehp")
             view.sendCtrlAltDelete()
     }
 
@@ -170,7 +172,7 @@ Item {
                 spacing: 20
 
                 Label {
-                    text: backend.sessionTitle
+                    text: page.controller ? page.controller.sessionTitle : ""
                     font.bold: true
                     font.pixelSize: 12
                 }
@@ -201,7 +203,7 @@ Item {
                     key: Qt.Key_F
                 }
                 BarAction {
-                    visible: backend.sessionProtocol !== "applehp"
+                    visible: (page.controller ? page.controller.sessionProtocol : "") !== "applehp"
                     keys: "Del"
                     // Keys' names, the same in every language.
                     name: "Ctrl+Alt+Del"

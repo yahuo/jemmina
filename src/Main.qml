@@ -11,7 +11,7 @@ ApplicationWindow {
     minimumWidth: 640
     minimumHeight: 460
     visible: true
-    title: win.inSession ? backend.sessionTitle + " – Jemmina" : "Jemmina"
+    title: "Jemmina"
     color: theme.background
 
     Material.theme: theme.light ? Material.Light : Material.Dark
@@ -21,14 +21,38 @@ ApplicationWindow {
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property color dim: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.6)
-    // A connection is being opened, is open, or has failed and says why.
-    readonly property bool inSession: backend.sessionId !== ""
-    readonly property bool connected: backend.session !== null && backend.session.state === Session.Connected
-    readonly property bool dialogOpen: editor.opened || removal.opened || question.opened || help.opened
-    // Single keys are the list's while nothing is being typed and no
-    // connection has the window.
+    readonly property bool dialogOpen: editor.opened || removal.opened || help.opened
+    // Single keys are the list's while nothing is being typed.
     property bool searching: false
-    readonly property bool listKeys: !inSession && !dialogOpen && !search.activeFocus
+    readonly property bool listKeys: !dialogOpen && !search.activeFocus
+    property var sessionWindows: []
+
+    Component {
+        id: sessionWindowComponent
+        SessionWindow {}
+    }
+
+    Connections {
+        target: backend
+        function onSessionOpened(controller) {
+            const w = sessionWindowComponent.createObject(null, { controller: controller })
+            if (!w)
+                return
+            win.sessionWindows.push(w)
+            w.finished.connect(() => {
+                const index = win.sessionWindows.indexOf(w)
+                if (index >= 0)
+                    win.sessionWindows.splice(index, 1)
+            })
+        }
+    }
+
+    Component.onDestruction: {
+        const open = sessionWindows
+        sessionWindows = []
+        for (let i = 0; i < open.length; ++i)
+            open[i].finish()
+    }
 
     // Saving, connecting and searching each rebuild the list; the cursor
     // stays on the connection it was on.
@@ -49,12 +73,6 @@ ApplicationWindow {
         if (currentId() !== "")
             backend.open(currentId())
     }
-    function toggleFullScreen() {
-        if (win.visibility === Window.FullScreen)
-            win.showNormal()
-        else
-            win.showFullScreen()
-    }
     function openSearch() {
         win.searching = true
         search.forceActiveFocus()
@@ -64,16 +82,6 @@ ApplicationWindow {
         search.text = ""
         win.searching = false
         list.forceActiveFocus()
-    }
-
-    onInSessionChanged: {
-        if (inSession) {
-            sessionPage.takeKeyboard()
-        } else {
-            if (win.visibility === Window.FullScreen)
-                win.showNormal()
-            list.forceActiveFocus()
-        }
     }
 
     Shortcut { sequence: "?"; enabled: win.listKeys || help.opened; onActivated: help.opened ? help.close() : help.open() }
@@ -89,13 +97,6 @@ ApplicationWindow {
     Shortcut { sequence: "End"; enabled: win.listKeys && list.count > 0; onActivated: list.currentIndex = list.count - 1 }
     Shortcut { sequence: "Return"; enabled: win.listKeys; onActivated: win.openCurrent() }
     Shortcut { sequences: ["Enter", "Space"]; enabled: win.listKeys; onActivated: win.openCurrent() }
-    // Until the desktop is up, the keys are still the window's.
-    Shortcut { sequence: "Escape"; enabled: win.inSession && !win.connected && !win.dialogOpen; onActivated: backend.closeSession() }
-    Shortcut {
-        sequence: "R"
-        enabled: win.inSession && !win.dialogOpen && backend.session !== null && backend.session.state === Session.Closed
-        onActivated: backend.retry()
-    }
 
     // Right-to-left languages mirror the window; the Translator sets the
     // application's layout direction.
@@ -104,137 +105,123 @@ ApplicationWindow {
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        StackLayout {
-            anchors.fill: parent
-            currentIndex: win.inSession ? 1 : 0
+        // Keep the name and date within one glance on wide screens.
+        ColumnLayout {
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.margins: 24
+            width: Math.min(parent.width - 48, 880)
+            spacing: 16
 
-            // The saved connections.
-            Item {
-                // A column in the middle: a wide or full-screen window keeps
-                // the name and the date of a row within one glance.
+            RowLayout {
+                Layout.fillWidth: true
+                visible: win.searching || backend.connections.total > 0
+                spacing: 16
+
+                Field {
+                    id: search
+                    objectName: "search"
+                    visible: win.searching
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 360
+                    placeholderText: qsTr("Search")
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    onTextChanged: {
+                        backend.connections.filter = text
+                        list.currentIndex = list.count > 0 ? 0 : -1
+                    }
+                    onActiveFocusChanged: {
+                        if (!activeFocus && text === "")
+                            win.searching = false
+                    }
+                    // Enter opens what the search found; Escape
+                    // gives the search up and returns to the list.
+                    onAccepted: win.openCurrent()
+                    Keys.onEscapePressed: win.closeSearch()
+                    Keys.onDownPressed: text === "" ? win.closeSearch() : list.forceActiveFocus()
+                }
+                Item { Layout.fillWidth: true }
+                Label {
+                    objectName: "count"
+                    visible: backend.connections.total > 0
+                    text: qsTr("%Ln connections", "", backend.connections.count)
+                    color: win.dim
+                    font.pixelSize: 12
+                }
+            }
+
+            ListView {
+                id: list
+                objectName: "list"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                focus: true
+                spacing: 2
+                // The window's shortcuts move the cursor, so that
+                // they work wherever the keyboard is.
+                keyNavigationEnabled: false
+                boundsBehavior: Flickable.StopAtBounds
+                model: backend.connections
+                delegate: ConnectionRow {
+                    onPicked: {
+                        list.currentIndex = index
+                        list.forceActiveFocus()
+                    }
+                    onOpened: {
+                        list.currentIndex = index
+                        win.openCurrent()
+                    }
+                }
+
+                // An empty list says what to do, never nothing.
                 ColumnLayout {
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.margins: 24
-                    width: Math.min(parent.width - 48, 880)
-                    spacing: 16
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width - 48, 420)
+                    visible: list.count === 0
+                    spacing: 8
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        visible: win.searching || backend.connections.total > 0
-                        spacing: 16
-
-                        Field {
-                            id: search
-                            objectName: "search"
-                            visible: win.searching
-                            Layout.fillWidth: true
-                            Layout.maximumWidth: 360
-                            placeholderText: qsTr("Search")
-                            inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                            onTextChanged: {
-                                backend.connections.filter = text
-                                list.currentIndex = list.count > 0 ? 0 : -1
-                            }
-                            onActiveFocusChanged: {
-                                if (!activeFocus && text === "")
-                                    win.searching = false
-                            }
-                            // Enter opens what the search found; Escape
-                            // gives the search up and returns to the list.
-                            onAccepted: win.openCurrent()
-                            Keys.onEscapePressed: win.closeSearch()
-                            Keys.onDownPressed: text === "" ? win.closeSearch() : list.forceActiveFocus()
-                        }
-                        Item { Layout.fillWidth: true }
-                        Label {
-                            objectName: "count"
-                            visible: backend.connections.total > 0
-                            text: qsTr("%Ln connections", "", backend.connections.count)
-                            color: win.dim
-                            font.pixelSize: 12
-                        }
-                    }
-
-                    ListView {
-                        id: list
-                        objectName: "list"
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        clip: true
-                        focus: true
-                        spacing: 2
-                        // The window's shortcuts move the cursor, so that
-                        // they work wherever the keyboard is.
-                        keyNavigationEnabled: false
-                        boundsBehavior: Flickable.StopAtBounds
-                        model: backend.connections
-                        delegate: ConnectionRow {
-                            onPicked: {
-                                list.currentIndex = index
-                                list.forceActiveFocus()
-                            }
-                            onOpened: {
-                                list.currentIndex = index
-                                win.openCurrent()
-                            }
-                        }
-
-                        // An empty list says what to do, never nothing.
-                        ColumnLayout {
-                            anchors.centerIn: parent
-                            width: Math.min(parent.width - 48, 420)
-                            visible: list.count === 0
-                            spacing: 8
-
-                            Label {
-                                objectName: "empty"
-                                Layout.fillWidth: true
-                                horizontalAlignment: Text.AlignHCenter
-                                text: backend.connections.total === 0 ? qsTr("No connections yet") : qsTr("Nothing matches the search")
-                                font.pixelSize: 20
-                                wrapMode: Text.Wrap
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                visible: backend.connections.total === 0
-                                horizontalAlignment: Text.AlignHCenter
-                                text: qsTr("Press N to add a Mac, a Windows PC, another Omarchy machine, or a VNC server.")
-                                color: win.dim
-                                wrapMode: Text.Wrap
-                            }
-                        }
-                    }
-
-                    // Something went wrong outside a connection.
                     Label {
-                        objectName: "notice"
+                        objectName: "empty"
                         Layout.fillWidth: true
-                        visible: backend.notice !== ""
-                        text: backend.notice
-                        color: theme.colors.red
+                        horizontalAlignment: Text.AlignHCenter
+                        text: backend.connections.total === 0 ? qsTr("No connections yet") : qsTr("Nothing matches the search")
+                        font.pixelSize: 20
                         wrapMode: Text.Wrap
-                        TapHandler { onTapped: backend.dismissNotice() }
                     }
-
-                    KeyHints {
+                    Label {
                         Layout.fillWidth: true
-                        model: [
-                            { keys: "Enter", action: qsTr("Connect") },
-                            { keys: "N", action: qsTr("New") },
-                            { keys: "E", action: qsTr("Edit") },
-                            { keys: "D", action: qsTr("Delete") },
-                            { keys: "/", action: qsTr("Search") },
-                            { keys: "?", action: qsTr("Shortcuts") }
-                        ]
+                        visible: backend.connections.total === 0
+                        horizontalAlignment: Text.AlignHCenter
+                        text: qsTr("Press N to add a Mac, a Windows PC, another Omarchy machine, or a VNC server.")
+                        color: win.dim
+                        wrapMode: Text.Wrap
                     }
                 }
             }
 
-            SessionPage {
-                id: sessionPage
-                onFullScreenToggled: win.toggleFullScreen()
+            // Something went wrong outside a connection.
+            Label {
+                objectName: "notice"
+                Layout.fillWidth: true
+                visible: backend.notice !== ""
+                text: backend.notice
+                color: theme.colors.red
+                wrapMode: Text.Wrap
+                TapHandler { onTapped: backend.dismissNotice() }
+            }
+
+            KeyHints {
+                Layout.fillWidth: true
+                model: [
+                    { keys: "Enter", action: qsTr("Connect") },
+                    { keys: "N", action: qsTr("New") },
+                    { keys: "E", action: qsTr("Edit") },
+                    { keys: "D", action: qsTr("Delete") },
+                    { keys: "/", action: qsTr("Search") },
+                    { keys: "?", action: qsTr("Shortcuts") }
+                ]
             }
         }
     }
@@ -294,14 +281,6 @@ ApplicationWindow {
                 }
             }
         }
-    }
-
-    QuestionDialog {
-        id: question
-        objectName: "question"
-        // A card gives the keyboard back to whatever had it; by now that
-        // may be the page that has just gone.
-        onClosed: win.inSession ? sessionPage.takeKeyboard() : list.forceActiveFocus()
     }
 
     Popup {
