@@ -224,6 +224,9 @@ void AppleHpSession::send(quint64 handle, const Input &input) {
         }
         break;
     }
+    case Input::Clipboard:
+        // The bridge has no clipboard to hand text to.
+        break;
     }
 }
 

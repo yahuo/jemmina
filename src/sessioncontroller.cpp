@@ -1,5 +1,7 @@
 #include "sessioncontroller.h"
 
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QPointer>
 
 #include "log.h"
@@ -18,6 +20,7 @@ SessionController::SessionController(const QString &id, ConnectionStore *connect
         if (m_session)
             sendViewport();
     });
+    connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &SessionController::localClipboardChanged);
 }
 
 SessionController::~SessionController() {
@@ -94,7 +97,9 @@ void SessionController::start(const QString &password) {
     m_typedUsername.clear();
     m_typedPassword.clear();
     m_remember = false;
+    m_sharedText.clear();
     connect(m_session, &Session::stateChanged, this, &SessionController::sessionStateChanged);
+    connect(m_session, &Session::remoteClipboardChanged, this, &SessionController::remoteClipboardChanged);
     connect(m_session, &Session::credentialsRequested, this, [this](bool needsUsername, const QString &username) {
         setQuestion({{"kind", "credentials"}, {"needsUsername", needsUsername}, {"username", username}});
     });
@@ -118,6 +123,7 @@ void SessionController::sessionStateChanged() {
         }
         // The window may have settled on its size while this was connecting.
         sendViewport();
+        localClipboardChanged();
     } else if (m_session->state() == Session::Closed) {
         setQuestion({});
         m_skipSavedPassword = m_session->authFailed();
@@ -125,6 +131,25 @@ void SessionController::sessionStateChanged() {
         if (m_session->error().isEmpty())
             closeSession("the session ended without an error");
     }
+}
+
+void SessionController::localClipboardChanged() {
+    if (!m_session || m_session->state() != Session::Connected)
+        return;
+    const QString text = QGuiApplication::clipboard()->text();
+    if (text.isEmpty() || text == m_sharedText)
+        return;
+    m_sharedText = text;
+    m_session->setClipboardText(text);
+}
+
+void SessionController::remoteClipboardChanged(const QString &text) {
+    if (text.isEmpty())
+        return;
+    m_sharedText = text;
+    QClipboard *clipboard = QGuiApplication::clipboard();
+    if (clipboard->text() != text)
+        clipboard->setText(text);
 }
 
 void SessionController::snapshotConnection() {

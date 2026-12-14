@@ -6,6 +6,7 @@
 
 struct rdp_context;
 struct rdp_freerdp;
+struct s_cliprdr_client_context;
 struct s_disp_client_context;
 
 // RDP through FreeRDP 3, the library behind Remmina's RDP plugin.
@@ -22,6 +23,10 @@ public:
     // The desktop size asked for a viewport: within what RDP allows, of an
     // even width, and scaled down proportionally if the server caps total area.
     static QSize desktopSizeFor(const QSize &viewport, quint64 maxArea = 0);
+    // Clipboard text as RDP's CF_UNICODETEXT carries it: UTF-16LE with CRLF
+    // line ends and a NUL at the end, and back.
+    static QByteArray clipboardToRdp(const QString &text);
+    static QString clipboardFromRdp(const QByteArray &data);
 
     // What FreeRDP's callbacks reach, on the session's thread.
     bool authenticate(char **username, char **password, char **domain);
@@ -32,6 +37,9 @@ public:
     bool channelConnected(const char *name, void *channel);
     bool channelDisconnected(const char *name);
     void displayControlReady(quint32 maxAreaFactorA, quint32 maxAreaFactorB);
+    // The clipboard channel's, on a thread of its own.
+    quint32 clipboardReady(s_cliprdr_client_context *clipboard);
+    quint32 clipboardRequested(s_cliprdr_client_context *clipboard, quint32 format);
 
 protected:
     void run() override;
@@ -40,6 +48,8 @@ protected:
 private:
     void send(rdp_context *context, const Input &input);
     void applyViewport(rdp_context *context);
+    // Tells the server what the local clipboard has; m_clipboardMutex held.
+    quint32 offerClipboard(s_cliprdr_client_context *clipboard);
 
     // A WinPR event: set by wake(), so run() leaves its wait.
     void *m_wake = nullptr;
@@ -60,4 +70,10 @@ private:
     qreal m_wantedScale = 1;
     QSize m_sent;
     quint32 m_sentScale = 0;
+    s_cliprdr_client_context *m_clipboard = nullptr;
+
+    // Shared by run()'s thread and the clipboard channel's.
+    QMutex m_clipboardMutex;
+    bool m_clipboardReady = false;
+    QString m_clipboardText;
 };

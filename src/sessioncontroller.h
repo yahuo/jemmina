@@ -58,6 +58,8 @@ private:
     void start(const QString &password);
     void sessionStateChanged();
     void sendViewport();
+    void localClipboardChanged();
+    void remoteClipboardChanged(const QString &text);
     void snapshotConnection();
     void drop();
     void setQuestion(const QVariantMap &question);
@@ -83,4 +85,6 @@ private:
     QSize m_viewport;
     qreal m_scale = 1;
     QTimer m_viewportSettled;
+    // The text both clipboards hold, so neither is handed back what it sent.
+    QString m_sharedText;
 };

@@ -69,12 +69,14 @@ void Session::enqueue(const Input &input) {
     {
         QMutexLocker lock(&m_inputMutex);
         // A pointer that only moved replaces the move before it, and a new
-        // size the one before it, so a slow connection never falls behind.
+        // size or copied text the one before it, so a slow connection never
+        // falls behind.
         if (!m_inputs.isEmpty()) {
             Input &last = m_inputs.last();
             const bool sameMove = input.type == Input::Pointer && last.type == Input::Pointer
                                   && last.buttons == input.buttons;
-            if (sameMove || (input.type == Input::Viewport && last.type == Input::Viewport)) {
+            const bool replaces = input.type == last.type && (input.type == Input::Viewport || input.type == Input::Clipboard);
+            if (sameMove || replaces) {
                 last = input;
                 return;
             }
@@ -126,6 +128,13 @@ void Session::setViewport(const QSize &pixels, qreal scale) {
     enqueue(input);
 }
 
+void Session::setClipboardText(const QString &text) {
+    Input input;
+    input.type = Input::Clipboard;
+    input.text = text;
+    enqueue(input);
+}
+
 QImage Session::opaqueCopy(const uchar *pixels, int width, int height, qsizetype stride) {
     QImage image(width, height, QImage::Format_RGB32);
     if (image.isNull())
@@ -161,6 +170,13 @@ void Session::connected() {
         qCInfo(lcSession).noquote() << m_target.logTag << "connected";
         m_state = Connected;
         emit stateChanged();
+    }, Qt::QueuedConnection);
+}
+
+void Session::remoteClipboard(const QString &text) {
+    QMetaObject::invokeMethod(this, [this, text] {
+        if (m_state == Connected)
+            emit remoteClipboardChanged(text);
     }, Qt::QueuedConnection);
 }
 
