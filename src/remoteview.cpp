@@ -12,6 +12,34 @@ bool isHostKey(quint32 keycode, quint32 keysym) {
     return keycode == 105 || keycode == 134 || keysym == 0xffe4 || keysym == 0xffec || keysym == 0xffe8;
 }
 
+// Shift+Esc hands shortcuts back to the local compositor (and takes them back
+// on a second press), matching Omarchy's Remote Omarchy (gliff).
+bool isReleaseShortcut(const QKeyEvent *event) {
+    if (event->key() != Qt::Key_Escape)
+        return false;
+    const Qt::KeyboardModifiers mods =
+        event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+    return mods == Qt::ShiftModifier;
+}
+
+bool isUnmodified(const QKeyEvent *event) {
+    return (event->modifiers()
+            & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier | Qt::GroupSwitchModifier))
+           == Qt::NoModifier;
+}
+
+bool isAltGr(int key, quint32 keysym) {
+    return key == Qt::Key_AltGr || keysym == 0xfe03;
+}
+
+// Identifies a physical key across press/repeat/release even when modifiers
+// change the Qt key, falling back to the Qt key when no scan code is present.
+quint64 keyToken(const QKeyEvent *event) {
+    if (const quint32 code = event->nativeScanCode())
+        return code;
+    return (quint64(1) << 32) | quint32(event->key());
+}
+
 } // namespace
 
 void registerJemminaTypes() {
@@ -31,8 +59,13 @@ void RemoteView::setSession(Session *session) {
     if (m_session)
         m_session->disconnect(this);
     releaseKeys();
-    m_buttons = {};
+    releaseButtons();
+    m_swallowedKeys.clear();
+    m_swallowedButtons = {};
+    m_lastPointer = {};
+    m_altGrHeld = false;
     setHostKeyHeld(false);
+    setShortcutsReleased(false);
     m_session = session;
     if (session) {
         connect(session, &Session::frameChanged, this, [this] {
@@ -42,7 +75,12 @@ void RemoteView::setSession(Session *session) {
         connect(session, &Session::stateChanged, this, [this] {
             if (!live()) {
                 m_down.clear();
+                m_swallowedKeys.clear();
+                m_buttons = {};
+                m_swallowedButtons = {};
+                m_altGrHeld = false;
                 setHostKeyHeld(false);
+                setShortcutsReleased(false);
             }
             updateGrab();
         });
@@ -128,22 +166,55 @@ void RemoteView::sendKey(QKeyEvent *event, bool down) {
     if (!keysym)
         keysym = keysymFor(event->key(), event->text());
 
+    // A key held down repeats as presses; the release comes once, at the end.
+    // Ignore auto-repeat releases before touching swallowed-key state so a
+    // locally held key stays swallowed across recapture.
+    if (!down && event->isAutoRepeat())
+        return;
+    if (isAltGr(event->key(), keysym))
+        m_altGrHeld = down;
+    const quint64 token = keyToken(event);
+    if (!m_hostKeyHeld && down && isReleaseShortcut(event)) {
+        if (!event->isAutoRepeat()) {
+            m_swallowedKeys.insert(token);
+            setShortcutsReleased(!m_shortcutsReleased);
+        }
+        return;
+    }
+    if (m_shortcutsReleased) {
+        if (down) {
+            m_swallowedKeys.insert(token);
+            if (!event->isAutoRepeat() && isUnmodified(event) && !m_altGrHeld)
+                emit hostKeyPressed(event->key());
+        } else {
+            m_swallowedKeys.remove(token);
+        }
+        return;
+    }
     if (isHostKey(keycode, keysym)) {
         setHostKeyHeld(down);
         return;
     }
     if (m_hostKeyHeld) {
-        if (down && !event->isAutoRepeat())
-            emit hostKeyPressed(event->key());
+        if (down) {
+            m_swallowedKeys.insert(token);
+            if (!event->isAutoRepeat())
+                emit hostKeyPressed(event->key());
+        } else {
+            m_swallowedKeys.remove(token);
+        }
         return;
     }
-    // A key held down repeats as presses; the release comes once, at the end.
-    if (!down && event->isAutoRepeat())
+    if (down && event->isAutoRepeat() && m_swallowedKeys.contains(token))
         return;
-    if (down)
-        m_down.insert({keycode, keysym});
-    else
+    if (!down && m_swallowedKeys.remove(token))
+        return;
+    if (down) {
+        m_swallowedKeys.remove(token);
+        m_down.insert({keycode, keysym}, token);
+    } else {
         m_down.remove({keycode, keysym});
+    }
     m_session->key(keycode, keysym, down);
 }
 
@@ -155,11 +226,24 @@ void RemoteView::keyReleaseEvent(QKeyEvent *event) {
     sendKey(event, false);
 }
 
-void RemoteView::releaseKeys() {
-    if (live())
-        for (const auto &key : std::as_const(m_down))
-            m_session->key(key.first, key.second, false);
+void RemoteView::releaseKeys(bool swallowFutureReleases) {
+    if (live()) {
+        for (auto it = m_down.cbegin(); it != m_down.cend(); ++it) {
+            m_session->key(it.key().first, it.key().second, false);
+            if (swallowFutureReleases)
+                m_swallowedKeys.insert(it.value());
+        }
+    }
     m_down.clear();
+}
+
+void RemoteView::releaseButtons(bool swallowFutureReleases) {
+    if (live() && m_buttons != Qt::NoButton) {
+        m_session->pointer(m_lastPointer, Qt::NoButton);
+        if (swallowFutureReleases)
+            m_swallowedButtons |= m_buttons;
+    }
+    m_buttons = {};
 }
 
 void RemoteView::setHostKeyHeld(bool held) {
@@ -167,6 +251,24 @@ void RemoteView::setHostKeyHeld(bool held) {
         return;
     m_hostKeyHeld = held;
     emit hostKeyHeldChanged();
+}
+
+void RemoteView::setShortcutsReleased(bool released) {
+    if (released == m_shortcutsReleased)
+        return;
+    if (released) {
+        releaseKeys(true);
+        releaseButtons(true);
+        setHostKeyHeld(false);
+    }
+    m_shortcutsReleased = released;
+    updateGrab();
+    emit shortcutsReleasedChanged();
+}
+
+void RemoteView::toggleShortcutsReleased() {
+    if (live())
+        setShortcutsReleased(!m_shortcutsReleased);
 }
 
 void RemoteView::focusInEvent(QFocusEvent *event) {
@@ -177,6 +279,9 @@ void RemoteView::focusInEvent(QFocusEvent *event) {
 void RemoteView::focusOutEvent(QFocusEvent *event) {
     // Otherwise a key held while the window lost the keyboard stays down there.
     releaseKeys();
+    m_swallowedKeys.clear();
+    m_swallowedButtons = {};
+    m_altGrHeld = false;
     setHostKeyHeld(false);
     QQuickItem::focusOutEvent(event);
     updateGrab();
@@ -186,7 +291,7 @@ void RemoteView::focusOutEvent(QFocusEvent *event) {
 // leave its own shortcuts alone (Super and the rest), so they reach it.
 void RemoteView::updateGrab() {
     if (window())
-        m_inhibitor.setInhibited(window(), live() && hasActiveFocus());
+        m_inhibitor.setInhibited(window(), live() && hasActiveFocus() && !m_shortcutsReleased);
 }
 
 void RemoteView::sendCtrlAltDelete() {
@@ -204,29 +309,45 @@ void RemoteView::mousePressEvent(QMouseEvent *event) {
     forceActiveFocus(Qt::MouseFocusReason);
     if (!live())
         return;
-    m_buttons = event->buttons();
-    m_session->pointer(toRemote(event->position()), m_buttons);
+    if (m_shortcutsReleased) {
+        m_swallowedButtons |= event->button();
+        setShortcutsReleased(false);
+        return;
+    }
+    m_swallowedButtons &= ~event->button();
+    m_buttons = event->buttons() & ~m_swallowedButtons;
+    m_lastPointer = toRemote(event->position());
+    m_session->pointer(m_lastPointer, m_buttons);
 }
 
 void RemoteView::mouseMoveEvent(QMouseEvent *event) {
-    if (live())
-        m_session->pointer(toRemote(event->position()), m_buttons);
+    if (live() && !m_shortcutsReleased) {
+        m_lastPointer = toRemote(event->position());
+        m_session->pointer(m_lastPointer, m_buttons);
+    }
 }
 
 void RemoteView::mouseReleaseEvent(QMouseEvent *event) {
-    if (!live())
+    m_swallowedButtons &= ~event->button();
+    if (!live() || m_shortcutsReleased)
         return;
-    m_buttons = event->buttons();
-    m_session->pointer(toRemote(event->position()), m_buttons);
+    const Qt::MouseButtons buttons = event->buttons() & ~m_swallowedButtons;
+    if (m_buttons == buttons)
+        return;
+    m_buttons = buttons;
+    m_lastPointer = toRemote(event->position());
+    m_session->pointer(m_lastPointer, m_buttons);
 }
 
 void RemoteView::hoverMoveEvent(QHoverEvent *event) {
-    if (live())
-        m_session->pointer(toRemote(event->position()), m_buttons);
+    if (live() && !m_shortcutsReleased) {
+        m_lastPointer = toRemote(event->position());
+        m_session->pointer(m_lastPointer, m_buttons);
+    }
 }
 
 void RemoteView::wheelEvent(QWheelEvent *event) {
-    if (live())
+    if (live() && !m_shortcutsReleased)
         m_session->wheel(toRemote(event->position()), event->angleDelta());
 }
 

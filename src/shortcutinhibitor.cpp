@@ -47,8 +47,11 @@ zwp_keyboard_shortcuts_inhibit_manager_v1 *manager(wl_display *display) {
 } // namespace
 
 ShortcutInhibitor::~ShortcutInhibitor() {
-    if (m_inhibitor)
+    if (m_inhibitor) {
         zwp_keyboard_shortcuts_inhibitor_v1_destroy(m_inhibitor);
+        if (m_display)
+            wl_display_flush(m_display);
+    }
 }
 
 void ShortcutInhibitor::setInhibited(QWindow *window, bool inhibited) {
@@ -57,6 +60,10 @@ void ShortcutInhibitor::setInhibited(QWindow *window, bool inhibited) {
     if (!inhibited) {
         zwp_keyboard_shortcuts_inhibitor_v1_destroy(m_inhibitor);
         m_inhibitor = nullptr;
+        if (m_display) {
+            wl_display_flush(m_display);
+            m_display = nullptr;
+        }
         return;
     }
     if (!QGuiApplication::platformName().startsWith("wayland"))
@@ -67,6 +74,11 @@ void ShortcutInhibitor::setInhibited(QWindow *window, bool inhibited) {
     auto *surface = static_cast<wl_surface *>(native->nativeResourceForWindow("surface", window));
     if (!display || !seat || !surface)
         return;
-    if (auto *inhibitManager = manager(display))
+    if (auto *inhibitManager = manager(display)) {
         m_inhibitor = zwp_keyboard_shortcuts_inhibit_manager_v1_inhibit_shortcuts(inhibitManager, surface, seat);
+        if (m_inhibitor) {
+            m_display = display;
+            wl_display_flush(display);
+        }
+    }
 }

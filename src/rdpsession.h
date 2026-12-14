@@ -19,9 +19,9 @@ public:
     // The RDP scancode of an XKB keycode, with 0x100 set on the extended
     // keys, or 0 when it has none.
     static quint32 scancodeFor(quint32 keycode);
-    // The desktop size asked for a viewport: within what RDP allows, and of
-    // an even width, as the display channel demands.
-    static QSize desktopSizeFor(const QSize &viewport);
+    // The desktop size asked for a viewport: within what RDP allows, of an
+    // even width, and scaled down proportionally if the server caps total area.
+    static QSize desktopSizeFor(const QSize &viewport, quint64 maxArea = 0);
 
     // What FreeRDP's callbacks reach, on the session's thread.
     bool authenticate(char **username, char **password, char **domain);
@@ -29,9 +29,9 @@ public:
     bool postConnect(rdp_freerdp *instance);
     bool paint(rdp_context *context);
     bool resizeDesktop(rdp_context *context);
-    void channelConnected(const char *name, void *channel);
-    void channelDisconnected(const char *name);
-    void displayControlReady() { m_displayReady = true; }
+    bool channelConnected(const char *name, void *channel);
+    bool channelDisconnected(const char *name);
+    void displayControlReady(quint32 maxAreaFactorA, quint32 maxAreaFactorB);
 
 protected:
     void run() override;
@@ -55,7 +55,9 @@ private:
     QPoint m_wheelRest;
     s_disp_client_context *m_display = nullptr;
     bool m_displayReady = false;
+    quint64 m_maxArea = 0;
     QSize m_wanted;
     qreal m_wantedScale = 1;
     QSize m_sent;
+    quint32 m_sentScale = 0;
 };
