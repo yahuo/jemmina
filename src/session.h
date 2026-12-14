@@ -35,6 +35,8 @@ public:
         // display's scale, for protocols that can size the desktop to fit.
         QSize viewport;
         qreal scale = 1;
+        // What this session's log lines start with (see sessionLogTag).
+        QString logTag;
     };
 
     explicit Session(QObject *parent = nullptr);
