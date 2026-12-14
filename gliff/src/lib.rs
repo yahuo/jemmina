@@ -1,5 +1,6 @@
 //! C ABI static library wrapping the omacom/gliff v1 client protocol.
 
+mod clipboard;
 mod proto;
 mod ssh;
 
@@ -11,10 +12,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bytes::Bytes;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::clipboard::{Clipboard, CHUNK};
 use crate::proto::{
     version_mismatch, Axis, ChromaMode, ClientCaps, ClientMsg, Codec, FrameError, Framed,
     ServerMsg, PROTOCOL_VERSION,
@@ -58,6 +61,7 @@ pub type StreamConfigCb = Option<
 pub type VideoFrameCb = Option<
     unsafe extern "C" fn(*mut c_void, u64, i32, *const u8, i32, *const u8, i32),
 >;
+pub type ClipboardTextCb = Option<unsafe extern "C" fn(*mut c_void, *const c_char, i32)>;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -66,6 +70,7 @@ pub struct GliffCallbacks {
     pub on_state: StateCb,
     pub on_stream_config: StreamConfigCb,
     pub on_video_frame: VideoFrameCb,
+    pub on_clipboard_text: ClipboardTextCb,
 }
 
 // Callbacks and userdata are passed across the FFI boundary to the session's
@@ -148,6 +153,16 @@ impl GliffCallbacks {
             );
         }
     }
+
+    fn emit_clipboard_text(&self, text: &str) {
+        let Some(cb) = self.on_clipboard_text else {
+            return;
+        };
+        let len = i32::try_from(text.len()).unwrap_or(i32::MAX);
+        unsafe {
+            cb(self.userdata, text.as_ptr().cast(), len);
+        }
+    }
 }
 
 fn slice_to_ffi(slice: &[u8]) -> (*const u8, i32) {
@@ -163,8 +178,20 @@ enum Endpoint {
     Tcp { host: String, port: u16 },
 }
 
+/// What the C API hands the session's worker.
+enum Command {
+    Msg(ClientMsg),
+    ClipboardText(String),
+}
+
+impl From<ClientMsg> for Command {
+    fn from(msg: ClientMsg) -> Self {
+        Self::Msg(msg)
+    }
+}
+
 struct SessionEntry {
-    cmd_tx: mpsc::UnboundedSender<ClientMsg>,
+    cmd_tx: mpsc::UnboundedSender<Command>,
     stop_tx: Mutex<Option<oneshot::Sender<()>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -231,7 +258,7 @@ fn create_session(
     handle
 }
 
-fn send_cmd(handle: u64, msg: ClientMsg) {
+fn send_cmd(handle: u64, cmd: impl Into<Command>) {
     if handle == 0 {
         return;
     }
@@ -240,7 +267,7 @@ fn send_cmd(handle: u64, msg: ClientMsg) {
         guard.get(&handle).map(|entry| entry.cmd_tx.clone())
     };
     if let Some(tx) = tx {
-        let _ = tx.send(msg);
+        let _ = tx.send(cmd.into());
     }
 }
 
@@ -262,7 +289,7 @@ fn worker_main(
     endpoint: Endpoint,
     keymap: String,
     callbacks: GliffCallbacks,
-    cmd_rx: mpsc::UnboundedReceiver<ClientMsg>,
+    cmd_rx: mpsc::UnboundedReceiver<Command>,
     stop_rx: oneshot::Receiver<()>,
 ) {
     callbacks.emit_state(GLIFF_STATE_CONNECTING, 0, "");
@@ -292,7 +319,7 @@ async fn run_endpoint(
     endpoint: Endpoint,
     keymap: String,
     callbacks: GliffCallbacks,
-    cmd_rx: mpsc::UnboundedReceiver<ClientMsg>,
+    cmd_rx: mpsc::UnboundedReceiver<Command>,
     mut stop_rx: oneshot::Receiver<()>,
 ) -> Result<(), SessionError> {
     match endpoint {
@@ -428,7 +455,7 @@ async fn run_protocol<R, W>(
     wr: W,
     keymap: String,
     callbacks: GliffCallbacks,
-    mut cmd_rx: mpsc::UnboundedReceiver<ClientMsg>,
+    mut cmd_rx: mpsc::UnboundedReceiver<Command>,
     mut stop_rx: oneshot::Receiver<()>,
     was_connected: &mut bool,
 ) -> Result<bool, SessionError>
@@ -534,11 +561,11 @@ where
     }
 
     // Separate writer task so reads (video frames) never block on writes.
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ClientMsg>();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(ClientMsg, Bytes)>();
     let mut writer_task = tokio::task::spawn_local(async move {
-        while let Some(msg) = out_rx.recv().await {
+        while let Some((msg, payload)) = out_rx.recv().await {
             let is_bye = matches!(msg, ClientMsg::Bye);
-            writer.write_msg(&msg).await?;
+            writer.write_msg_with_payloads(&msg, &[&payload]).await?;
             if is_bye {
                 break;
             }
@@ -546,21 +573,25 @@ where
         Ok::<(), FrameError>(())
     });
 
+    let mut clipboard = Clipboard::default();
     let mut input_open = true;
     loop {
         tokio::select! {
             _ = &mut stop_rx => {
-                let _ = out_tx.send(ClientMsg::Bye);
+                let _ = out_tx.send((ClientMsg::Bye, Bytes::new()));
                 drop(out_tx);
                 let _ = tokio::time::timeout(BYE_WAIT, &mut writer_task).await;
                 return Ok(true);
             }
             cmd = cmd_rx.recv(), if input_open => {
                 match cmd {
-                    Some(msg) => {
-                        if out_tx.send(msg).is_err() {
+                    Some(Command::Msg(msg)) => {
+                        if out_tx.send((msg, Bytes::new())).is_err() {
                             input_open = false;
                         }
+                    }
+                    Some(Command::ClipboardText(text)) => {
+                        clipboard.offer_local(text, &mut sender(&out_tx));
                     }
                     None => {
                         input_open = false;
@@ -590,7 +621,7 @@ where
                     } => {
                         let main = tokio::select! {
                             _ = &mut stop_rx => {
-                                let _ = out_tx.send(ClientMsg::Bye);
+                                let _ = out_tx.send((ClientMsg::Bye, Bytes::new()));
                                 drop(out_tx);
                                 let _ = tokio::time::timeout(BYE_WAIT, &mut writer_task).await;
                                 return Ok(true);
@@ -604,7 +635,7 @@ where
                         let aux = if aux_len > 0 {
                             tokio::select! {
                                 _ = &mut stop_rx => {
-                                    let _ = out_tx.send(ClientMsg::Bye);
+                                    let _ = out_tx.send((ClientMsg::Bye, Bytes::new()));
                                     drop(out_tx);
                                     let _ = tokio::time::timeout(BYE_WAIT, &mut writer_task).await;
                                     return Ok(true);
@@ -619,10 +650,13 @@ where
                             bytes::Bytes::new()
                         };
                         callbacks.emit_video_frame(frame_id, keyframe, &main, &aux);
-                        let _ = out_tx.send(ClientMsg::FrameAck {
-                            frame_id,
-                            decoded_at_ms: now_ms(),
-                        });
+                        let _ = out_tx.send((
+                            ClientMsg::FrameAck {
+                                frame_id,
+                                decoded_at_ms: now_ms(),
+                            },
+                            Bytes::new(),
+                        ));
                     }
                     ServerMsg::StreamConfig {
                         codec,
@@ -650,15 +684,64 @@ where
                         );
                     }
                     ServerMsg::Ping { t } => {
-                        let _ = out_tx.send(ClientMsg::Pong { t });
+                        let _ = out_tx.send((ClientMsg::Pong { t }, Bytes::new()));
                     }
                     ServerMsg::Error { code, message, .. } => {
                         return Err(SessionError::new(i32::from(code), message));
                     }
+                    ServerMsg::ClipboardOffer { serial, mime_types, .. } => {
+                        clipboard.on_server_offer(serial, &mime_types, &mut sender(&out_tx));
+                    }
+                    ServerMsg::ClipboardRequest { id, serial, item } => {
+                        clipboard.on_request(id, serial, item, &mut sender(&out_tx));
+                    }
+                    ServerMsg::ClipboardData {
+                        id,
+                        offset,
+                        data_len,
+                        done,
+                    } => {
+                        if data_len as usize > CHUNK {
+                            return Err(SessionError::new(
+                                -1,
+                                format!("Clipboard chunk of {data_len} bytes exceeds the limit"),
+                            ));
+                        }
+                        let payload = tokio::select! {
+                            _ = &mut stop_rx => {
+                                let _ = out_tx.send((ClientMsg::Bye, Bytes::new()));
+                                drop(out_tx);
+                                let _ = tokio::time::timeout(BYE_WAIT, &mut writer_task).await;
+                                return Ok(true);
+                            }
+                            res = reader.read_payload(data_len) => match res {
+                                Ok(b) => b,
+                                Err(FrameError::Closed) => return Ok(false),
+                                Err(e) => return Err(SessionError::new(-1, e.to_string())),
+                            },
+                        };
+                        if let Some(text) =
+                            clipboard.on_data(id, offset, done, &payload, &mut sender(&out_tx))
+                        {
+                            callbacks.emit_clipboard_text(&text);
+                        }
+                    }
+                    ServerMsg::ClipboardAck { id, received } => {
+                        clipboard.on_ack(id, received, &mut sender(&out_tx));
+                    }
+                    ServerMsg::ClipboardAbort { id } => clipboard.on_abort(id),
                     ServerMsg::HelloAck { .. } | ServerMsg::Pong { .. } => {}
                 }
             }
         }
+    }
+}
+
+fn sender(
+    out_tx: &mpsc::UnboundedSender<(ClientMsg, Bytes)>,
+) -> impl FnMut(ClientMsg, Bytes) + '_ {
+    move |msg, payload| {
+        let _ = out_tx.send((msg, payload));
     }
 }
 
@@ -832,6 +915,21 @@ pub extern "C" fn gliff_request_keyframe(handle: u64) {
     send_cmd(handle, ClientMsg::RequestKeyframe);
 }
 
+/// Offer `len` bytes of UTF-8 `text` as the local clipboard; empty text
+/// withdraws the offer.
+#[no_mangle]
+pub extern "C" fn gliff_send_clipboard_text(handle: u64, text: *const c_char, len: i32) {
+    let bytes = if text.is_null() || len <= 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(text.cast::<u8>(), len as usize) }
+    };
+    send_cmd(
+        handle,
+        Command::ClipboardText(String::from_utf8_lossy(bytes).into_owned()),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -987,6 +1085,7 @@ mod tests {
             on_state: Some(on_state),
             on_stream_config: Some(on_config),
             on_video_frame: Some(on_frame),
+            on_clipboard_text: None,
         };
         let host = CString::new("127.0.0.1").unwrap();
         let keymap = CString::new("xkb_keymap { dk }").unwrap();
@@ -1081,6 +1180,7 @@ mod tests {
             on_state: Some(on_state),
             on_stream_config: None,
             on_video_frame: None,
+            on_clipboard_text: None,
         };
         let host = CString::new("127.0.0.1").unwrap();
         let handle = gliff_session_create_tcp(
@@ -1217,6 +1317,7 @@ mod tests {
                 on_state: Some(on_state),
                 on_stream_config: None,
                 on_video_frame: None,
+                on_clipboard_text: None,
             };
             let host = CString::new("127.0.0.1").unwrap();
             let handle = gliff_session_create_tcp(

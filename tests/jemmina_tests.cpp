@@ -491,6 +491,19 @@ public:
                   mainData, auxData);
     }
 
+    // The remote selection changed to one with `mimeTypes`.
+    void offerClipboard(quint32 serial, const QStringList &mimeTypes) {
+        sendFrame(QCborArray{5, QCborArray{qint64(serial), QCborArray::fromStringList(mimeTypes), QCborArray{}}});
+    }
+
+    // A remote application pastes `mimeType` from the client's offer `serial`.
+    void requestClipboard(quint32 id, quint32 serial, const QString &mimeType) {
+        sendFrame(QCborArray{6, QCborArray{qint64(id), qint64(serial), QCborArray{0, QCborArray{mimeType}}}});
+    }
+
+    // What the remote selection holds, served in one chunk.
+    QByteArray clipboardText;
+
 private:
     void sendFrame(const QCborArray &msg, const QByteArray &p1 = {}, const QByteArray &p2 = {}) {
         const QByteArray body = msg.toCborValue().toCbor();
@@ -514,6 +527,7 @@ private:
             if (qsizetype(m_buf.size()) < qsizetype(8 + bodyLen + payloadLen))
                 return;
             const QByteArray body = m_buf.mid(8, qsizetype(bodyLen));
+            const QByteArray payload = m_buf.mid(8 + qsizetype(bodyLen), qsizetype(payloadLen));
             m_buf.remove(0, qsizetype(8 + bodyLen + payloadLen));
 
             const QCborArray outer = QCborValue::fromCbor(body).toArray();
@@ -565,6 +579,31 @@ private:
                             .arg(fields.at(3).toBool() ? 1 : 0);
             } else if (variant == 6) {
                 seen << QString("frameack %1").arg(fields.at(0).toInteger());
+            } else if (variant == 8) {
+                QStringList mimeTypes;
+                for (const QCborValue &m : fields.at(1).toArray())
+                    mimeTypes << m.toString();
+                seen << QString("offer %1 %2 seen %3")
+                            .arg(fields.at(0).toInteger())
+                            .arg(mimeTypes.join(','))
+                            .arg(fields.at(3).toInteger(-1));
+            } else if (variant == 9) {
+                const qint64 id = fields.at(0).toInteger();
+                seen << QString("request %1 %2 %3")
+                            .arg(id)
+                            .arg(fields.at(1).toInteger())
+                            .arg(fields.at(2).toArray().at(1).toArray().at(0).toString());
+                sendFrame(QCborArray{7, QCborArray{id, 0, clipboardText.size(), false}}, clipboardText);
+                sendFrame(QCborArray{7, QCborArray{id, clipboardText.size(), 0, true}});
+            } else if (variant == 10) {
+                const qint64 id = fields.at(0).toInteger();
+                m_pasted[id] += payload;
+                if (fields.at(3).toBool())
+                    seen << QString("pasted %1 %2").arg(id).arg(QString::fromUtf8(m_pasted.take(id)));
+            } else if (variant == 13) {
+                seen << QString("ack %1 %2").arg(fields.at(0).toInteger()).arg(fields.at(1).toInteger());
+            } else if (variant == 14) {
+                seen << QString("abort %1").arg(fields.at(0).toInteger());
             } else if (variant == 12) {
                 seen << "bye";
             } else if (variant == 16) {
@@ -579,6 +618,7 @@ private:
     QTcpServer m_server;
     QTcpSocket *m_socket = nullptr;
     QByteArray m_buf;
+    QHash<qint64, QByteArray> m_pasted;
 };
 
 // All open session windows (every top-level QQuickWindow other than the main list).
@@ -1315,6 +1355,43 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(session.remoteSize(), QSize(32, 24), 5000);
         session.pointer(QPoint(10, 12), Qt::NoButton);
         QTRY_VERIFY_WITH_TIMEOUT(server.seen.contains("motion 20 24"), 5000);
+
+        session.close();
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Closed, 5000);
+    }
+
+    void gliffSharesClipboardText() {
+        FakeGliffServer server(false, 1000);
+        GliffSession session;
+        QSignalSpy remote(&session, &Session::remoteClipboardChanged);
+        session.open(vncTarget(server.port));
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Connected, 5000);
+
+        // Local text is offered as every text flavour, and served when pasted.
+        const QString texts = "text/plain;charset=utf-8,text/plain,UTF8_STRING,STRING,TEXT";
+        session.setClipboardText(QString::fromUtf8("caf\u00e9 \u2713"));
+        QTRY_VERIFY_WITH_TIMEOUT(server.seen.contains("offer 1 " + texts + " seen 0"), 5000);
+        server.requestClipboard(2, 1, "UTF8_STRING");
+        QTRY_VERIFY_WITH_TIMEOUT(server.seen.contains(QString::fromUtf8("pasted 2 caf\u00e9 \u2713")), 5000);
+
+        // A remote text selection is fetched at once; other kinds are not.
+        server.offerClipboard(4, {"image/png"});
+        server.clipboardText = "line one\nline two \xe2\x9c\x93";
+        server.offerClipboard(5, {"image/png", "text/plain"});
+        QTRY_COMPARE_WITH_TIMEOUT(remote.count(), 1, 5000);
+        QCOMPARE(remote.at(0).at(0).toString(), QString::fromUtf8("line one\nline two \u2713"));
+        QVERIFY(server.seen.contains("request 1 5 text/plain;charset=utf-8"));
+        QVERIFY(server.seen.contains(QString("ack 1 %1").arg(server.clipboardText.size())));
+        QCOMPARE(server.seen.filter("request ").size(), 1);
+
+        // The next local copy says which remote selection it has seen, and a
+        // paste from the replaced offer, or of a file, is refused.
+        session.setClipboardText("again");
+        QTRY_VERIFY_WITH_TIMEOUT(server.seen.contains("offer 2 " + texts + " seen 5"), 5000);
+        server.requestClipboard(4, 1, "text/plain");
+        QTRY_VERIFY_WITH_TIMEOUT(server.seen.contains("abort 4"), 5000);
+        server.requestClipboard(6, 2, "image/png");
+        QTRY_VERIFY_WITH_TIMEOUT(server.seen.contains("abort 6"), 5000);
 
         session.close();
         QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Closed, 5000);

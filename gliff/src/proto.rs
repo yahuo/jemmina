@@ -117,6 +117,25 @@ pub struct SessionInfo {
     pub output: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct ClipboardFile {
+    #[n(0)]
+    pub path: String,
+    #[n(1)]
+    pub size: u64,
+    #[n(2)]
+    pub dir: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub enum ClipboardItem {
+    #[n(0)]
+    Mime(#[n(0)] String),
+    /// Index into the offer's `files`.
+    #[n(1)]
+    File(#[n(0)] u32),
+}
+
 #[derive(Debug, Clone, PartialEq, Encode, Decode)]
 pub enum ClientMsg {
     #[n(0)]
@@ -178,8 +197,52 @@ pub enum ClientMsg {
     },
     #[n(7)]
     RequestKeyframe,
+    #[n(8)]
+    ClipboardOffer {
+        #[n(0)]
+        serial: u32,
+        #[n(1)]
+        mime_types: Vec<String>,
+        #[n(2)]
+        files: Vec<ClipboardFile>,
+        #[n(3)]
+        seen_server: Option<u32>,
+    },
+    #[n(9)]
+    ClipboardRequest {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        serial: u32,
+        #[n(2)]
+        item: ClipboardItem,
+    },
+    /// `data_len` payload bytes follow the header.
+    #[n(10)]
+    ClipboardData {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        offset: u64,
+        #[n(2)]
+        data_len: u32,
+        #[n(3)]
+        done: bool,
+    },
     #[n(12)]
     Bye,
+    #[n(13)]
+    ClipboardAck {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        received: u64,
+    },
+    #[n(14)]
+    ClipboardAbort {
+        #[n(0)]
+        id: u32,
+    },
     #[n(16)]
     Pong {
         #[n(0)]
@@ -188,8 +251,8 @@ pub enum ClientMsg {
 }
 
 /// Subset of `ServerMsg` handled by this client. Any other server message
-/// (such as cursor shapes or clipboard messages) is skipped whole, payload
-/// and all, by `Framed::read_msg`.
+/// (such as cursor shapes) is skipped whole, payload and all, by
+/// `Framed::read_msg`.
 #[derive(Debug, Clone, PartialEq, Encode, Decode)]
 pub enum ServerMsg {
     #[n(0)]
@@ -246,6 +309,38 @@ pub enum ServerMsg {
         #[n(5)]
         aux_len: u32,
     },
+    #[n(5)]
+    ClipboardOffer {
+        #[n(0)]
+        serial: u32,
+        #[n(1)]
+        mime_types: Vec<String>,
+        #[n(2)]
+        files: Vec<ClipboardFile>,
+        #[n(3)]
+        seen_server: Option<u32>,
+    },
+    #[n(6)]
+    ClipboardRequest {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        serial: u32,
+        #[n(2)]
+        item: ClipboardItem,
+    },
+    /// `data_len` payload bytes follow the header.
+    #[n(7)]
+    ClipboardData {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        offset: u64,
+        #[n(2)]
+        data_len: u32,
+        #[n(3)]
+        done: bool,
+    },
     #[n(8)]
     Pong {
         #[n(0)]
@@ -261,6 +356,18 @@ pub enum ServerMsg {
         message: String,
         #[n(2)]
         version: Option<u16>,
+    },
+    #[n(10)]
+    ClipboardAck {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        received: u64,
+    },
+    #[n(11)]
+    ClipboardAbort {
+        #[n(0)]
+        id: u32,
     },
     #[n(12)]
     Ping {
@@ -636,6 +743,85 @@ mod tests {
         ];
         for (msg, expected) in server {
             assert_eq!(hex(&minicbor::to_vec(&msg).unwrap()), expected, "{msg:?}");
+        }
+    }
+
+    /// Clipboard messages as omacom/gliff-proto v0.5.1 encodes them.
+    #[test]
+    fn clipboard_encodings_match_upstream_gliff() {
+        let text = || "text/plain".to_string();
+        let client = [
+            (
+                ClientMsg::ClipboardOffer {
+                    serial: 3,
+                    mime_types: vec![text()],
+                    files: vec![],
+                    seen_server: Some(2),
+                },
+                "82088403816a746578742f706c61696e8002",
+            ),
+            (
+                ClientMsg::ClipboardRequest {
+                    id: 5,
+                    serial: 7,
+                    item: ClipboardItem::Mime(text()),
+                },
+                "82098305078200816a746578742f706c61696e",
+            ),
+            (
+                ClientMsg::ClipboardData {
+                    id: 6,
+                    offset: 300,
+                    data_len: 4,
+                    done: true,
+                },
+                "820a840619012c04f5",
+            ),
+            (ClientMsg::ClipboardAck { id: 5, received: 1000 }, "820d82051903e8"),
+            (ClientMsg::ClipboardAbort { id: 5 }, "820e8105"),
+        ];
+        for (msg, expected) in client {
+            assert_eq!(hex(&minicbor::to_vec(&msg).unwrap()), expected, "{msg:?}");
+        }
+
+        let server = [
+            (
+                ServerMsg::ClipboardOffer {
+                    serial: 3,
+                    mime_types: vec![text()],
+                    files: vec![ClipboardFile {
+                        path: "a".into(),
+                        size: 1,
+                        dir: false,
+                    }],
+                    seen_server: None,
+                },
+                "82058303816a746578742f706c61696e8183616101f4",
+            ),
+            (
+                ServerMsg::ClipboardRequest {
+                    id: 6,
+                    serial: 3,
+                    item: ClipboardItem::File(0),
+                },
+                "820683060382018100",
+            ),
+            (
+                ServerMsg::ClipboardData {
+                    id: 5,
+                    offset: 0,
+                    data_len: 4,
+                    done: false,
+                },
+                "820784050004f4",
+            ),
+            (ServerMsg::ClipboardAck { id: 6, received: 4 }, "820a820604"),
+            (ServerMsg::ClipboardAbort { id: 6 }, "820b8106"),
+        ];
+        for (msg, expected) in server {
+            let bytes = minicbor::to_vec(&msg).unwrap();
+            assert_eq!(hex(&bytes), expected, "{msg:?}");
+            assert_eq!(minicbor::decode::<ServerMsg>(&bytes).unwrap(), msg);
         }
     }
 
