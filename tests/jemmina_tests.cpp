@@ -1381,7 +1381,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(remote.count(), 1, 5000);
         QCOMPARE(remote.at(0).at(0).toString(), QString::fromUtf8("line one\nline two \u2713"));
         QVERIFY(server.seen.contains("request 1 5 text/plain;charset=utf-8"));
-        QVERIFY(server.seen.contains(QString("ack 1 %1").arg(server.clipboardText.size())));
+        QTRY_VERIFY_WITH_TIMEOUT(server.seen.contains(QString("ack 1 %1").arg(server.clipboardText.size())), 5000);
         QCOMPARE(server.seen.filter("request ").size(), 1);
 
         // The next local copy says which remote selection it has seen, and a
