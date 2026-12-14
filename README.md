@@ -34,11 +34,16 @@ vouches for.
 
 While a desktop is connected, every key goes to it, the compositor's own
 shortcuts included (`Super` is Command on a Mac and the Windows key on
-Windows). The host key gets the window's own back: hold **Right Ctrl**, or
-**Right Command** on a Mac keyboard, which has no Right Ctrl.
+Windows). Press **Shift+Esc** to hand shortcuts back to the local desktop (so
+compositor shortcuts such as `Super+F` work again, and single keys `F`, `D`,
+and `Del` trigger the bar's actions directly), and click the remote desktop or
+press **Shift+Esc** again to recapture them. On keyboards with a **Right Ctrl**
+(or **Right Command** on a Mac), holding it also accesses the window's own keys
+directly.
 
 | Key | Does |
 | --- | --- |
+| `Shift` + `Esc` | Release or capture local shortcuts |
 | `Right Ctrl` + `F` | Full screen, and back |
 | `Right Ctrl` + `D` | Disconnect |
 | `Right Ctrl` + `Del` | Send Ctrl+Alt+Del |

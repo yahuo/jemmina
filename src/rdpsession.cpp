@@ -1,5 +1,6 @@
 #include "rdpsession.h"
 
+#include <cmath>
 #include <cstring>
 
 #include <freerdp/channels/disp.h>
@@ -45,6 +46,13 @@ quint32 deviceScale(qreal scale) {
     return scale >= 1.7 ? 180 : scale >= 1.3 ? 140 : 100;
 }
 
+// Physical size in millimeters for MS-RDPEDISP (10..10000 mm when
+// DesktopScaleFactor is set), derived from logical pixels at 96 DPI.
+quint32 physicalMm(int pixels, qreal scale) {
+    const qreal logical = pixels / qMax<qreal>(scale, 1.0);
+    return quint32(qBound(10, qRound(logical * 25.4 / 96.0), 10000));
+}
+
 } // namespace
 
 RdpSession::RdpSession(QObject *parent) : Session(parent) {
@@ -74,10 +82,21 @@ quint32 RdpSession::scancodeFor(quint32 keycode) {
     return GetVirtualScanCodeFromVirtualKeyCode(virtualKey, WINPR_KBD_TYPE_IBM_ENHANCED);
 }
 
-QSize RdpSession::desktopSizeFor(const QSize &viewport) {
+QSize RdpSession::desktopSizeFor(const QSize &viewport, quint64 maxArea) {
     if (viewport.width() < 2 || viewport.height() < 2)
         return QSize(1280, 800);
-    return QSize(qBound(200, viewport.width(), 8192) & ~1, qBound(200, viewport.height(), 8192));
+    int width = qBound(200, viewport.width(), 8192) & ~1;
+    int height = qBound(200, viewport.height(), 8192);
+    if (maxArea > 0 && quint64(width) * quint64(height) > maxArea) {
+        const double factor = std::sqrt(double(maxArea) / double(quint64(width) * quint64(height)));
+        width = qBound(200, int(std::floor(width * factor)) & ~1, 8192);
+        height = qBound(200, int(std::floor(height * factor)), 8192);
+        if (quint64(width) * quint64(height) > maxArea)
+            width = qBound(200, int(maxArea / quint64(height)) & ~1, 8192);
+        if (quint64(width) * quint64(height) > maxArea)
+            height = qBound(200, int(maxArea / quint64(width)), 8192);
+    }
+    return QSize(width, height);
 }
 
 bool RdpSession::authenticate(char **username, char **password, char **domain) {
@@ -139,42 +158,59 @@ bool RdpSession::resizeDesktop(rdpContext *context) {
                       freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
 }
 
-void RdpSession::channelConnected(const char *name, void *channel) {
+bool RdpSession::channelConnected(const char *name, void *channel) {
     if (strcmp(name, DISP_DVC_CHANNEL_NAME) != 0)
-        return;
+        return false;
     m_display = static_cast<DispClientContext *>(channel);
     m_display->custom = this;
     // The server says when it is ready to be asked for another size.
-    m_display->DisplayControlCaps = [](DispClientContext *display, UINT32, UINT32, UINT32) -> UINT {
-        static_cast<RdpSession *>(display->custom)->displayControlReady();
+    m_display->DisplayControlCaps = [](DispClientContext *display, UINT32, UINT32 maxAreaFactorA, UINT32 maxAreaFactorB) -> UINT {
+        static_cast<RdpSession *>(display->custom)->displayControlReady(maxAreaFactorA, maxAreaFactorB);
         return CHANNEL_RC_OK;
     };
+    return true;
 }
 
-void RdpSession::channelDisconnected(const char *name) {
+bool RdpSession::channelDisconnected(const char *name) {
     if (strcmp(name, DISP_DVC_CHANNEL_NAME) != 0)
-        return;
+        return false;
     m_display = nullptr;
     m_displayReady = false;
+    m_maxArea = 0;
+    m_sent = {};
+    m_sentScale = 0;
+    return true;
+}
+
+void RdpSession::displayControlReady(quint32 maxAreaFactorA, quint32 maxAreaFactorB) {
+    m_maxArea = quint64(maxAreaFactorA) * quint64(maxAreaFactorB);
+    m_displayReady = true;
+    wake();
 }
 
 void RdpSession::applyViewport(rdpContext *context) {
     if (!m_display || !m_displayReady || m_wanted.isEmpty())
         return;
-    const QSize size = desktopSizeFor(m_wanted);
+    const QSize size = desktopSizeFor(m_wanted, m_maxArea);
+    const quint32 scale = desktopScale(m_wantedScale);
     const QSize current(int(freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopWidth)),
                         int(freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopHeight)));
-    if (size == m_sent || (m_sent.isEmpty() && size == current))
+    const quint32 currentScale = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopScaleFactor);
+    if ((size == m_sent && scale == m_sentScale) || (m_sent.isEmpty() && size == current && scale == currentScale))
         return;
-    m_sent = size;
     DISPLAY_CONTROL_MONITOR_LAYOUT layout = {};
     layout.Flags = DISPLAY_CONTROL_MONITOR_PRIMARY;
     layout.Width = UINT32(size.width());
     layout.Height = UINT32(size.height());
+    layout.PhysicalWidth = physicalMm(size.width(), m_wantedScale);
+    layout.PhysicalHeight = physicalMm(size.height(), m_wantedScale);
     layout.Orientation = ORIENTATION_LANDSCAPE;
-    layout.DesktopScaleFactor = desktopScale(m_wantedScale);
+    layout.DesktopScaleFactor = scale;
     layout.DeviceScaleFactor = deviceScale(m_wantedScale);
-    m_display->SendMonitorLayout(m_display, 1, &layout);
+    if (m_display->SendMonitorLayout(m_display, 1, &layout) == CHANNEL_RC_OK) {
+        m_sent = size;
+        m_sentScale = scale;
+    }
 }
 
 void RdpSession::send(rdpContext *context, const Input &input) {
@@ -260,6 +296,8 @@ void RdpSession::run() {
         freerdp_settings_set_string(settings, FreeRDP_Password, target().password.toUtf8().constData());
     freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, UINT32(desktop.width()));
     freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, UINT32(desktop.height()));
+    freerdp_settings_set_uint32(settings, FreeRDP_DesktopPhysicalWidth, physicalMm(desktop.width(), target().scale));
+    freerdp_settings_set_uint32(settings, FreeRDP_DesktopPhysicalHeight, physicalMm(desktop.height(), target().scale));
     freerdp_settings_set_uint32(settings, FreeRDP_DesktopScaleFactor, desktopScale(target().scale));
     freerdp_settings_set_uint32(settings, FreeRDP_DeviceScaleFactor, deviceScale(target().scale));
     freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, 32);
@@ -279,13 +317,13 @@ void RdpSession::run() {
     instance->LoadChannels = freerdp_client_load_channels;
     instance->PreConnect = [](freerdp *instance) -> BOOL {
         PubSub_SubscribeChannelConnected(instance->context->pubSub, [](void *context, const ChannelConnectedEventArgs *event) {
-            sessionOf(static_cast<rdpContext *>(context))->channelConnected(event->name, event->pInterface);
-            freerdp_client_OnChannelConnectedEventHandler(context, event);
+            if (!sessionOf(static_cast<rdpContext *>(context))->channelConnected(event->name, event->pInterface))
+                freerdp_client_OnChannelConnectedEventHandler(context, event);
         });
         PubSub_SubscribeChannelDisconnected(instance->context->pubSub,
                                             [](void *context, const ChannelDisconnectedEventArgs *event) {
-                                                sessionOf(static_cast<rdpContext *>(context))->channelDisconnected(event->name);
-                                                freerdp_client_OnChannelDisconnectedEventHandler(context, event);
+                                                if (!sessionOf(static_cast<rdpContext *>(context))->channelDisconnected(event->name))
+                                                    freerdp_client_OnChannelDisconnectedEventHandler(context, event);
                                             });
         return TRUE;
     };

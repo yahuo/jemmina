@@ -21,15 +21,17 @@ Item {
         view.forceActiveFocus()
     }
 
-    // The remote desktop is asked to be as large as the room it has here.
+    // The remote desktop is asked to be as large as the room it has here,
+    // using the window's effective (fractional) scale rather than Screen's
+    // integer buffer scale on Wayland.
+    readonly property real pixelRatio: Window.window ? Window.window.devicePixelRatio : Screen.devicePixelRatio
     function reportViewport() {
-        const ratio = Screen.devicePixelRatio
         if (width > 0 && height > 0)
-            backend.setViewport(Math.round(width * ratio), Math.round(height * ratio), ratio)
+            backend.setViewport(Math.round(width * pixelRatio), Math.round(height * pixelRatio), pixelRatio)
     }
     onWidthChanged: reportViewport()
     onHeightChanged: reportViewport()
-    Screen.onDevicePixelRatioChanged: reportViewport()
+    onPixelRatioChanged: reportViewport()
     Component.onCompleted: reportViewport()
 
     Rectangle {
@@ -96,7 +98,7 @@ Item {
             page.fullScreenToggled()
         else if (key === Qt.Key_D)
             backend.closeSession()
-        else if (key === Qt.Key_Delete)
+        else if (key === Qt.Key_Delete && backend.sessionProtocol !== "applehp")
             view.sendCtrlAltDelete()
     }
 
@@ -105,13 +107,14 @@ Item {
         id: action
         property string keys
         property string name
-        property int key
+        property int key: 0
+        signal triggered()
 
         implicitWidth: actionRow.implicitWidth
         implicitHeight: actionRow.implicitHeight
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: page.act(key)
+        onClicked: key !== 0 ? page.act(key) : triggered()
 
         Row {
             id: actionRow
@@ -132,14 +135,15 @@ Item {
     }
 
     // The window's own controls over a connected desktop, where every key
-    // and the compositor's shortcuts go to the desktop: shown while the host
-    // key is held, or the pointer rests on the top edge.
+    // and the compositor's shortcuts go to the desktop: shown while local
+    // shortcuts are released, the host key is held, or the pointer rests on
+    // the top edge.
     Item {
         id: edge
         anchors.top: parent.top
         anchors.horizontalCenter: parent.horizontalCenter
         width: bar.width
-        height: bar.visible ? bar.height : 3
+        height: bar.visible ? bar.height : 6
         visible: page.connected
 
         HoverHandler { id: edgeHover }
@@ -147,11 +151,11 @@ Item {
         Rectangle {
             id: bar
             objectName: "sessionBar"
-            visible: view.hostKeyHeld || edgeHover.hovered
+            visible: view.shortcutsReleased || view.hostKeyHeld || edgeHover.hovered
             width: barRow.implicitWidth + 40
             height: 40
             color: theme.background
-            border.color: theme.colors.selection
+            border.color: view.shortcutsReleased ? theme.accent : theme.colors.selection
             radius: theme.radius
 
             // A click on the bar is never one on the desktop under it.
@@ -177,10 +181,18 @@ Item {
                     font.pixelSize: 12
                 }
                 Label {
+                    visible: view.hostKeyHeld
                     // A key's name, the same in every language.
                     text: "Right Ctrl +"
                     color: page.dim
                     font.pixelSize: 12
+                }
+                BarAction {
+                    objectName: "barShortcuts"
+                    visible: !view.hostKeyHeld
+                    keys: "Shift+Esc"
+                    name: view.shortcutsReleased ? qsTr("Capture") : qsTr("Release")
+                    onTriggered: view.toggleShortcutsReleased()
                 }
                 BarAction {
                     objectName: "barFullScreen"

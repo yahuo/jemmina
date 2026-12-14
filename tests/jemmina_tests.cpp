@@ -311,8 +311,9 @@ Session::Target vncTarget(int port, const QString &password = {}) {
 
 // A key press or release as the desktop delivers one, with the XKB keycode
 // QTest's own key events lack.
-void sendNativeKey(QWindow *window, QEvent::Type type, int key, quint32 keycode, quint32 keysym) {
-    QKeyEvent event(type, key, Qt::NoModifier, keycode, keysym, 0);
+void sendNativeKey(QWindow *window, QEvent::Type type, int key, quint32 keycode, quint32 keysym,
+                   Qt::KeyboardModifiers modifiers = Qt::NoModifier, bool autoRepeat = false) {
+    QKeyEvent event(type, key, modifiers, keycode, keysym, 0, {}, autoRepeat);
     QCoreApplication::sendEvent(window, &event);
 }
 
@@ -654,6 +655,20 @@ private slots:
         QCOMPARE(RdpSession::desktopSizeFor(QSize(10000, 9000)), QSize(8192, 8192));
         // Before the window has a size, a common one.
         QCOMPARE(RdpSession::desktopSizeFor(QSize()), QSize(1280, 800));
+        // Respects the server's max monitor area, keeping an even width.
+        const QSize capped = RdpSession::desktopSizeFor(QSize(4096, 2304), quint64(3840) * 2160);
+        QVERIFY(capped.width() % 2 == 0);
+        QVERIFY(quint64(capped.width()) * quint64(capped.height()) <= quint64(3840) * 2160);
+        QCOMPARE(capped, QSize(3840, 2160));
+        // Extreme aspect ratios also stay within maxArea after clamping to 200.
+        const QSize wideCapped = RdpSession::desktopSizeFor(QSize(3840, 575), quint64(640) * 360);
+        QVERIFY(wideCapped.width() % 2 == 0);
+        QVERIFY(quint64(wideCapped.width()) * quint64(wideCapped.height()) <= quint64(640) * 360);
+        QCOMPARE(wideCapped, QSize(1152, 200));
+        const QSize tallCapped = RdpSession::desktopSizeFor(QSize(575, 3840), quint64(640) * 360);
+        QVERIFY(tallCapped.width() % 2 == 0);
+        QVERIFY(quint64(tallCapped.width()) * quint64(tallCapped.height()) <= quint64(640) * 360);
+        QCOMPARE(tallCapped, QSize(200, 1152));
     }
 
     void macDisplayFitsTheViewport() {
@@ -1006,6 +1021,202 @@ private slots:
         sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Super_R, 134, 0xffec);
         QVERIFY(!bar->isVisible());
         QCOMPARE(made.last()->seen().filter("key").size(), 0);
+        // Shift+Esc releases local shortcuts, lets go of held remote keys, and
+        // keeps the bar up until the user clicks the desktop or presses it again.
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        QTRY_VERIFY(made.last()->seen().contains("key 50 65505 1"));
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        QVERIFY(view->property("shortcutsReleased").toBool());
+        QVERIFY(bar->isVisible());
+        QTRY_VERIFY(made.last()->seen().contains("key 50 65505 0"));
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        const int keysBeforeReleasedInput = made.last()->seen().filter("key").size();
+        const int pointersBeforeReleasedInput = made.last()->seen().filter("pointer").size();
+        // While released, input does not reach the remote (including a Super
+        // press whose release the compositor consumes, as with Super+F).
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Super_L, 133, 0xffeb);
+        QTest::keyClick(window, Qt::Key_A);
+        QTest::mouseMove(window, QPoint(window->width() / 2, window->height() / 2));
+        QCOMPARE(made.last()->seen().filter("key").size(), keysBeforeReleasedInput);
+        QCOMPARE(made.last()->seen().filter("pointer").size(), pointersBeforeReleasedInput);
+        // Clicking the desktop recaptures without forwarding a stray click.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, QPoint(window->width() / 2, window->height() / 2));
+        QVERIFY(!view->property("shortcutsReleased").toBool());
+        QVERIFY(!bar->isVisible());
+        QCOMPARE(made.last()->seen().filter("pointer").size(), pointersBeforeReleasedInput);
+        // A fresh Super press and release both reach the remote cleanly.
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Super_L, 133, 0xffeb);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Super_L, 133, 0xffeb);
+        QTRY_VERIFY(made.last()->seen().contains("key 133 65515 1"));
+        QTRY_VERIFY(made.last()->seen().contains("key 133 65515 0"));
+        // Shift+Esc also recaptures, without leaking Esc or Shift releases.
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        QVERIFY(view->property("shortcutsReleased").toBool());
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        QTRY_COMPARE(made.last()->seen().filter("key 50 65505 0").size(), 2);
+        const int keysBeforeSecondToggle = made.last()->seen().filter("key").size();
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        QVERIFY(!view->property("shortcutsReleased").toBool());
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        QTest::qWait(50);
+        QCOMPARE(made.last()->seen().filter("key").size(), keysBeforeSecondToggle);
+
+        // Releasing while dragging releases the mouse button at the drag point,
+        // and moving/releasing locally afterwards sends no further pointer events.
+        const QPoint center(window->width() / 2, window->height() / 2);
+        const auto lastPointer = [&] {
+            const auto pointers = made.last()->seen().filter("pointer");
+            return pointers.isEmpty() ? QString() : pointers.last();
+        };
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, center);
+        QTRY_VERIFY(lastPointer().endsWith(" 1"));
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        QVERIFY(view->property("shortcutsReleased").toBool());
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        QTRY_VERIFY(lastPointer().endsWith(" 0"));
+        const int pointersAfterDragRelease = made.last()->seen().filter("pointer").size();
+        QTest::mouseMove(window, QPoint(window->width() / 4, window->height() / 4));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, QPoint(window->width() / 4, window->height() / 4));
+        QTest::qWait(50);
+        QCOMPARE(made.last()->seen().filter("pointer").size(), pointersAfterDragRelease);
+        // Holding a key while released, recapturing, and auto-repeating it
+        // (including Qt's paired auto-repeat release+press) does not leak.
+        const int keysBeforeLocalHold = made.last()->seen().filter("key").size();
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Down, 116, 0xff54);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+        QVERIFY(!view->property("shortcutsReleased").toBool());
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Down, 116, 0xff54, Qt::NoModifier, true);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Down, 116, 0xff54, Qt::NoModifier, true);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Down, 116, 0xff54);
+        QTest::qWait(50);
+        QCOMPARE(made.last()->seen().filter("key").size(), keysBeforeLocalHold);
+        // Holding Shift+Esc across an auto-repeat recapture does not leak Esc.
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        QVERIFY(view->property("shortcutsReleased").toBool());
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        QTest::qWait(50);
+        const int keysBeforeRepeatToggle = made.last()->seen().filter("key").size();
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        QVERIFY(!view->property("shortcutsReleased").toBool());
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier, true);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier, true);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        QTest::qWait(50);
+        QCOMPARE(made.last()->seen().filter("key").size(), keysBeforeRepeatToggle);
+        // Chording another mouse button while the recapture button is still held
+        // only sends the newly pressed button, never the swallowed recapture button.
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        QVERIFY(view->property("shortcutsReleased").toBool());
+        QTest::qWait(50);
+        const int pointersBeforeChord = made.last()->seen().filter("pointer").size();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, center);
+        QVERIFY(!view->property("shortcutsReleased").toBool());
+        QTest::mousePress(window, Qt::RightButton, Qt::NoModifier, center);
+        QTest::mouseRelease(window, Qt::RightButton, Qt::NoModifier, center);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, center);
+        // Once A arrives, the session has processed the entire chord. Qt may
+        // also send hover moves, so compare only changes in button state.
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_A, 38, 'a');
+        QTRY_COMPARE(made.last()->seen().filter("key 38 97 1").size(), 1);
+        QList<int> buttonStates{Qt::NoButton};
+        const QStringList chordEvents = made.last()->seen().filter("pointer").mid(pointersBeforeChord);
+        for (const auto &event : chordEvents) {
+            const int buttons = event.section(' ', -1).toInt();
+            if (buttons != buttonStates.last())
+                buttonStates.append(buttons);
+        }
+        QCOMPARE(buttonStates, QList<int>({Qt::NoButton, Qt::RightButton, Qt::NoButton}));
+        // Holding A across Shift+Esc release and recapture does not send a
+        // duplicate A release after releaseKeys() already released it.
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        QTRY_COMPARE(made.last()->seen().filter("key 38 97 0").size(), 1);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+        QVERIFY(!view->property("shortcutsReleased").toBool());
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_A, 38, 'a');
+        QTest::qWait(50);
+        QCOMPARE(made.last()->seen().filter("key 38 97 0").size(), 1);
+        // Pressing Esc before Shift forwards Esc release even while Shift is down.
+        const int shiftUps = made.last()->seen().filter("key 50 65505 0").size();
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        QTRY_VERIFY(made.last()->seen().contains("key 9 65307 1"));
+        QTRY_VERIFY(made.last()->seen().contains("key 9 65307 0"));
+
+        // In released state, modified D (Super+D, Right Ctrl+Shift+D) and
+        // AltGr+Del do not misfire, and releasing Right Ctrl before F across
+        // recapture does not leak F release, while bare D disconnects directly.
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        QVERIFY(view->property("shortcutsReleased").toBool());
+        // Wait for both Shift releases before counting input in released mode.
+        QTRY_COMPARE(made.last()->seen().filter("key 50 65505 0").size(), shiftUps + 2);
+        const int keysBeforeBareDisconnect = made.last()->seen().filter("key").size();
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_D, 40, 'd', Qt::MetaModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_D, 40, 'd', Qt::MetaModifier);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Control, 105, 0xffe4);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1, Qt::ControlModifier);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_D, 40, 'D', Qt::ControlModifier | Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_D, 40, 'D', Qt::ControlModifier | Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1, Qt::ControlModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Control, 105, 0xffe4);
+        QVERIFY(!backend.sessionId().isEmpty());
+        // AltGr+Del where Qt reports Delete with NoModifier must not fire.
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_AltGr, 108, 0xfe03);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Delete, 119, 0xffff, Qt::NoModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Delete, 119, 0xffff, Qt::NoModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_AltGr, 108, 0xfe03);
+        QTest::qWait(50);
+        QCOMPARE(made.last()->seen().filter("key").size(), keysBeforeBareDisconnect);
+        // Right Ctrl+F in released state followed by recapture before F up does not leak F up.
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Control, 105, 0xffe4);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_F, 41, 'f', Qt::ControlModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Control, 105, 0xffe4);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        QVERIFY(!view->property("shortcutsReleased").toBool());
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_F, 41, 'f');
+        QTest::qWait(50);
+        QCOMPARE(made.last()->seen().filter("key").size(), keysBeforeBareDisconnect);
+        // Release again and press bare D to disconnect directly.
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Shift, 50, 0xffe1);
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Escape, 9, 0xff1b, Qt::ShiftModifier);
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_Shift, 50, 0xffe1);
+        QTRY_COMPARE(made.last()->seen().filter("key").size(), keysBeforeBareDisconnect + 2);
+        const int keysBeforeFinalBareD = made.last()->seen().filter("key").size();
+        sendNativeKey(window, QEvent::KeyPress, Qt::Key_D, 40, 'd');
+        sendNativeKey(window, QEvent::KeyRelease, Qt::Key_D, 40, 'd');
+        QCOMPARE(made.last()->seen().filter("key").size(), keysBeforeFinalBareD);
+        QTRY_VERIFY(backend.sessionId().isEmpty());
+        QTRY_VERIFY(list->hasActiveFocus());
+
+        // Reconnect once more to test top-edge hover bar clicking.
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(backend.session() && backend.session()->state() == Session::Connected);
+        QTRY_VERIFY(view->hasActiveFocus());
         QTest::mouseMove(window, QPoint(window->width() / 2, 1));
         QTRY_VERIFY(bar->isVisible());
         auto *disconnect = item(window->contentItem(), "barDisconnect");
@@ -1025,7 +1236,7 @@ private slots:
         QCOMPARE(item(window->contentItem(), "sessionStatus")->property("text").toString(),
                  QString("Could not connect to studio.local"));
         QTest::keyClick(window, Qt::Key_R);
-        QTRY_COMPARE(made.size(), 4);
+        QTRY_COMPARE(made.size(), 5);
         QTRY_VERIFY(error->isVisible());
         QTest::keyClick(window, Qt::Key_Escape);
         QVERIFY(backend.sessionId().isEmpty());

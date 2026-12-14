@@ -330,6 +330,7 @@ ApplicationWindow {
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },
                     { keys: "Q", action: qsTr("Quit") },
                     { keys: "", action: "" },
+                    { keys: "Shift + Esc", action: qsTr("Release or capture local shortcuts") },
                     { keys: "Right Ctrl + F", action: qsTr("Full screen, while connected") },
                     { keys: "Right Ctrl + D", action: qsTr("Disconnect") },
                     { keys: "Right Ctrl + Del", action: qsTr("Send Ctrl+Alt+Del") },
