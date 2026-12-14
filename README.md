@@ -80,11 +80,11 @@ of the window.
 ## Build for development
 
 Jemmina builds the bridge and decoder of remmina-plugin-applehp from a
-checkout beside this one (or `-DAPPLEHP_DIR=<checkout>`):
+checkout beside this one by default:
 
 ```
 git clone https://github.com/yahuo/remmina-plugin-applehp ../remmina-plugin-applehp
-bin/build
+bin/build        # or: cmake -B build -DAPPLEHP_DIR=<checkout> && cmake --build build
 bin/test
 ```
 
