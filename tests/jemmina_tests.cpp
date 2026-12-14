@@ -2001,7 +2001,7 @@ private slots:
         QCOMPARE(item(namedRow, "rowTitle")->property("text").toString(), QString("MacBook"));
         QStringList namedTexts;
         collectTexts(namedRow, &namedTexts);
-        QVERIFY(namedTexts.contains("MAC"));
+        QCOMPARE(item(namedRow, "rowProtocol")->property("text").toString(), QString::fromUcs4(U"\U000F0035"));
         QVERIFY(namedTexts.contains("MacBook"));
         for (const QString &text : namedTexts) {
             QVERIFY2(!text.contains("192.0.2.10"), qPrintable(text));
@@ -2014,7 +2014,7 @@ private slots:
         QCOMPARE(item(unnamedRow, "rowTitle")->property("text").toString(), QString("Unnamed connection"));
         QStringList unnamedTexts;
         collectTexts(unnamedRow, &unnamedTexts);
-        QVERIFY(unnamedTexts.contains("RDP"));
+        QCOMPARE(item(unnamedRow, "rowProtocol")->property("text").toString(), QString::fromUcs4(U"\U000F05B3"));
         QVERIFY(unnamedTexts.contains("Unnamed connection"));
         for (const QString &text : unnamedTexts) {
             QVERIFY2(!text.contains("192.0.2.20"), qPrintable(text));

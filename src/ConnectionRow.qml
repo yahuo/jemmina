@@ -48,23 +48,21 @@ Rectangle {
         anchors.rightMargin: 20
         spacing: 16
 
-        Rectangle {
-            Layout.preferredWidth: 46
-            Layout.preferredHeight: 22
+        // The protocol's mark, as the Omarchy shell draws them: its own
+        // glyph from the omarchy font, the rest from the Nerd Font that
+        // fontconfig's monospace resolves to.
+        Label {
+            objectName: "rowProtocol"
+            Layout.preferredWidth: 24
             Layout.alignment: Qt.AlignVCenter
-            radius: Math.min(4, theme.radius)
-            color: "transparent"
-            border.color: row.tagColor
-
-            Label {
-                anchors.centerIn: parent
-                // Protocol names, the same in every language.
-                text: row.protocol === "applehp" ? "MAC" : row.protocol === "omarchy" ? "OMA" : row.protocol.toUpperCase()
-                color: row.tagColor
-                font.pixelSize: 11
-                font.bold: true
-                font.letterSpacing: 1
-            }
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            text: row.protocol === "applehp" ? "\u{f0035}"
+                : row.protocol === "rdp" ? "\u{f05b3}"
+                : row.protocol === "omarchy" ? "" : "\u{f0379}"
+            color: row.tagColor
+            font.family: row.protocol === "omarchy" ? "omarchy" : "monospace"
+            font.pixelSize: 20
         }
 
         Label {
