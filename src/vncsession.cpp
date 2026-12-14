@@ -1,11 +1,14 @@
 #include "vncsession.h"
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdlib>
 #include <cstring>
 #include <poll.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
+
+#include <QtEndian>
 
 #include <rfb/rfbclient.h>
 
@@ -135,7 +138,42 @@ void VncSession::send(rfbClient *client, const Input &input) {
         break;
     case Input::Viewport:
         break;
+    case Input::Clipboard:
+        m_clipboardText = input.text;
+        sendClipboard(client);
+        break;
     }
+}
+
+void VncSession::sendClipboard(rfbClient *client) {
+    // UTF-8 where the server takes the extended clipboard; otherwise
+    // Latin-1, which can't carry the rest, so such text stays here.
+    if (client->extendedClipboardServerCapabilities) {
+        QByteArray text = QString(m_clipboardText).replace("\r\n", "\n").replace('\n', "\r\n").toUtf8();
+        SendClientCutTextUTF8(client, text.data(), int(text.size()));
+    } else if (std::all_of(m_clipboardText.cbegin(), m_clipboardText.cend(), [](QChar c) { return c.unicode() <= 0xff; })) {
+        QByteArray text = m_clipboardText.toLatin1();
+        SendClientCutText(client, text.data(), int(text.size()));
+    }
+}
+
+void VncSession::answerClipboardCaps(rfbClient *client) {
+    // A server with the extended clipboard sends a client that never says
+    // what it takes only a notice that text is there, which libvncclient
+    // drops (or, from LibVNCServer, nothing). Saying it takes the text itself,
+    // up to the 1 MiB libvncclient reads, has the text sent along.
+    if (m_clipboardCapsSent || !client->extendedClipboardServerCapabilities)
+        return;
+    m_clipboardCapsSent = true;
+    char caps[sz_rfbClientCutTextMsg + 8] = {rfbClientCutText};
+    qToBigEndian<qint32>(-8, caps + 4);
+    qToBigEndian<quint32>(rfbExtendedClipboard_Caps | rfbExtendedClipboard_Provide | rfbExtendedClipboard_Text, caps + 8);
+    qToBigEndian<quint32>((1u << 20) - 1, caps + 12);
+    WriteToRFBServer(client, caps, sizeof(caps));
+    // What was copied before the server said it has the extended clipboard
+    // went as Latin-1, or not at all.
+    if (!m_clipboardText.isEmpty())
+        sendClipboard(client);
 }
 
 void VncSession::run() {
@@ -157,6 +195,13 @@ void VncSession::run() {
         VncSession *session = sessionOf(c);
         const QImage &buffer = session->m_buffer;
         session->publish(opaqueCopy(buffer.constBits(), buffer.width(), buffer.height(), buffer.bytesPerLine()));
+    };
+    client->GotXCutText = [](rfbClient *c, const char *text, int length) {
+        sessionOf(c)->remoteClipboard(QString::fromLatin1(text, length));
+    };
+    // Setting this has libvncclient ask for the extended clipboard.
+    client->GotXCutTextUTF8 = [](rfbClient *c, const char *text, int length) {
+        sessionOf(c)->remoteClipboard(QString::fromUtf8(text, qstrnlen(text, uint(length))).replace("\r\n", "\n"));
     };
 
     lastLog.clear();
@@ -199,6 +244,7 @@ void VncSession::run() {
             fail(tr("The connection was lost."));
             break;
         }
+        answerClipboardCaps(client);
     }
     // The buffer is the session's, not libvncclient's to free.
     client->frameBuffer = nullptr;

@@ -1,4 +1,5 @@
 #include <QCborArray>
+#include <QClipboard>
 #include <QCborValue>
 #include <QDir>
 #include <QFile>
@@ -216,6 +217,8 @@ public:
     ~FakeSession() override { shutdown(); }
 
     Target opened() const { return target(); }
+    // Something copied on the remote desktop.
+    void copyOnRemote(const QString &text) { remoteClipboard(text); }
     QString answeredUsername() const {
         QMutexLocker lock(&m_mutex);
         return m_username;
@@ -225,7 +228,7 @@ public:
         return m_password;
     }
     // The input received, one line each: "key <keycode> <keysym> <down>",
-    // "pointer <x> <y> <buttons>", "viewport <width>x<height>".
+    // "pointer <x> <y> <buttons>", "viewport <width>x<height>", "clipboard <text>".
     QStringList seen() const {
         QMutexLocker lock(&m_mutex);
         return m_seen;
@@ -265,6 +268,8 @@ protected:
                     m_seen << QString("pointer %1 %2 %3").arg(input.position.x()).arg(input.position.y()).arg(int(input.buttons));
                 else if (input.type == Input::Viewport)
                     m_seen << QString("viewport %1x%2").arg(input.viewport.width()).arg(input.viewport.height());
+                else if (input.type == Input::Clipboard)
+                    m_seen << "clipboard " + input.text;
             }
         }
     }
@@ -287,7 +292,8 @@ private:
 // The fakevnc built beside the tests, listening on a port of its own.
 class FakeVnc {
 public:
-    explicit FakeVnc(const QString &password = {}) {
+    // `latin1` leaves the extended clipboard out, as older servers do.
+    explicit FakeVnc(const QString &password = {}, bool latin1 = false) {
         // A port nothing else has: ask for any, and hand it on.
         QTcpServer probe;
         probe.listen(QHostAddress::LocalHost);
@@ -297,6 +303,11 @@ public:
         if (!password.isEmpty())
             arguments << password;
         m_process.setProcessChannelMode(QProcess::SeparateChannels);
+        if (latin1) {
+            QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+            environment.insert("FAKEVNC_LATIN1", "1");
+            m_process.setProcessEnvironment(environment);
+        }
         m_process.start(QCoreApplication::applicationDirPath() + "/fakevnc", arguments);
     }
     ~FakeVnc() {
@@ -1008,6 +1019,44 @@ private slots:
         QVERIFY(session.error().isEmpty());
     }
 
+    void vncSharesClipboardText() {
+        FakeVnc server;
+        QTRY_VERIFY_WITH_TIMEOUT(server.ready(), 5000);
+        VncSession session;
+        QSignalSpy copied(&session, &Session::remoteClipboardChanged);
+        session.open(vncTarget(server.port));
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Connected, 5000);
+
+        // The extended clipboard carries any text, as UTF-8, both ways.
+        session.setClipboardText(QString::fromUtf8("\u4f60\u597d \u2713"));
+        QTRY_VERIFY_WITH_TIMEOUT(server.ready() && server.output().contains(QString::fromUtf8("utf8 \u4f60\u597d \u2713\n")), 5000);
+        session.key(96, 0xffc9, true);
+        QTRY_COMPARE_WITH_TIMEOUT(copied.size(), 1, 5000);
+        QCOMPARE(copied.first().first().toString(), QString::fromUtf8("caf\u00e9 \u2713\nok"));
+        QVERIFY(!server.output().contains("latin1"));
+    }
+
+    void vncSharesLatin1TextWithOlderServers() {
+        FakeVnc server({}, true);
+        QTRY_VERIFY_WITH_TIMEOUT(server.ready(), 5000);
+        VncSession session;
+        QSignalSpy copied(&session, &Session::remoteClipboardChanged);
+        session.open(vncTarget(server.port));
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Connected, 5000);
+
+        // Text Latin-1 can't carry stays here; the rest goes.
+        session.setClipboardText(QString::fromUtf8("\u4f60\u597d"));
+        // A key between the two, so the second doesn't replace the first.
+        session.key(38, 'a', true);
+        session.setClipboardText(QString::fromUtf8("caf\u00e9"));
+        QTRY_VERIFY_WITH_TIMEOUT(server.ready() && server.output().contains(QString::fromUtf8("latin1 caf\u00e9\n")), 5000);
+        QCOMPARE(server.output().count("latin1"), 1);
+        QVERIFY(!server.output().contains("utf8"));
+        session.key(96, 0xffc9, true);
+        QTRY_COMPARE_WITH_TIMEOUT(copied.size(), 1, 5000);
+        QCOMPARE(copied.first().first().toString(), QString::fromUtf8("caf\u00e9\nok"));
+    }
+
     void vncAsksForThePasswordTheServerWants() {
         FakeVnc server("opensesame");
         QTRY_VERIFY_WITH_TIMEOUT(server.ready(), 5000);
@@ -1082,6 +1131,51 @@ private slots:
         QCOMPARE(RdpSession::scancodeFor(105), quint32(0x11d));
         QCOMPARE(RdpSession::scancodeFor(113), quint32(0x14b));
         QCOMPARE(RdpSession::scancodeFor(0), quint32(0));
+    }
+
+    void rdpClipboardTextIsUtf16WithCrlf() {
+        const QString text = QString::fromUtf8("a\n\u4f60\r\nb");
+        const QByteArray wire = RdpSession::clipboardToRdp(text);
+        QCOMPARE(wire, QByteArray("a\0\r\0\n\0\x60\x4f\r\0\n\0b\0\0\0", 16));
+        QCOMPARE(RdpSession::clipboardFromRdp(wire), QString::fromUtf8("a\n\u4f60\nb"));
+        // What follows the NUL, and a stray last byte, are not text.
+        QCOMPARE(RdpSession::clipboardFromRdp(QByteArray("o\0k\0\0\0x\0y", 9)), QString("ok"));
+        QCOMPARE(RdpSession::clipboardFromRdp({}), QString());
+    }
+
+    void clipboardTextGoesBothWaysWithoutEcho() {
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        QList<FakeSession *> made;
+        Backend backend(dir.path(), &secrets, [&](const QString &) { return made.emplaceBack(new FakeSession({})); });
+        const QString id = backend.saveConnection({{"protocol", "vnc"}, {"address", "pi.local"}});
+        QClipboard *clipboard = QGuiApplication::clipboard();
+        clipboard->setText("before");
+
+        SessionController *controller = backend.open(id);
+        QTRY_VERIFY(controller->session());
+        QTRY_COMPARE(controller->session()->state(), Session::Connected);
+        FakeSession *session = made.first();
+        // What was copied before connecting goes once it has.
+        QTRY_VERIFY(session->seen().contains("clipboard before"));
+
+        clipboard->setText(QString::fromUtf8("\u4f60\u597d"));
+        QTRY_VERIFY(session->seen().contains(QString::fromUtf8("clipboard \u4f60\u597d")));
+
+        // Text from the remote desktop is copied here, and not sent back.
+        session->copyOnRemote("from afar");
+        QTRY_COMPARE(clipboard->text(), QString("from afar"));
+        session->setClipboardText("marker");
+        QTRY_VERIFY(session->seen().contains("clipboard marker"));
+        QVERIFY(!session->seen().contains("clipboard from afar"));
+
+        // Nothing but text, and nothing empty, is shared.
+        clipboard->clear();
+        session->setClipboardText("marker 2");
+        QTRY_VERIFY(session->seen().contains("clipboard marker 2"));
+        QCOMPARE(session->seen().filter("clipboard").size(), 4);
+
+        controller->closeSession();
     }
 
     void gliffHelpersMapAddressesInputAndResize() {

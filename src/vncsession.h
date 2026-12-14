@@ -21,6 +21,8 @@ private:
     char *password();
     void *credential(int type);
     void send(_rfbClient *client, const Input &input);
+    void sendClipboard(_rfbClient *client);
+    void answerClipboardCaps(_rfbClient *client);
 
     // An eventfd: written by wake(), so run() leaves poll().
     int m_wake = -1;
@@ -30,4 +32,6 @@ private:
     QPoint m_position;
     int m_buttons = 0;
     QPoint m_wheelRest;
+    QString m_clipboardText;
+    bool m_clipboardCapsSent = false;
 };

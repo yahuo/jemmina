@@ -585,6 +585,8 @@ void GliffSession::send(quint64 handle, const Input &input) {
     case Input::Viewport:
         maybeSendResize(handle, input.viewport, input.scale);
         break;
+    case Input::Clipboard:
+        break;
     }
 }
 

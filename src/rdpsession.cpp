@@ -3,9 +3,11 @@
 #include <cmath>
 #include <cstring>
 
+#include <freerdp/channels/cliprdr.h>
 #include <freerdp/channels/disp.h>
 #include <freerdp/client.h>
 #include <freerdp/client/channels.h>
+#include <freerdp/client/cliprdr.h>
 #include <freerdp/client/cmdline.h>
 #include <freerdp/client/disp.h>
 #include <freerdp/freerdp.h>
@@ -14,6 +16,7 @@
 #include <freerdp/input.h>
 #include <winpr/input.h>
 #include <winpr/synch.h>
+#include <winpr/user.h>
 #include <winpr/wlog.h>
 
 #include "log.h"
@@ -101,6 +104,31 @@ QSize RdpSession::desktopSizeFor(const QSize &viewport, quint64 maxArea) {
     return QSize(width, height);
 }
 
+QByteArray RdpSession::clipboardToRdp(const QString &text) {
+    QString crlf = text;
+    crlf.replace("\r\n", "\n").replace('\n', "\r\n");
+    QByteArray data;
+    data.reserve((crlf.size() + 1) * 2);
+    for (const QChar c : std::as_const(crlf)) {
+        data.append(char(c.unicode() & 0xff));
+        data.append(char(c.unicode() >> 8));
+    }
+    data.append(2, '\0');
+    return data;
+}
+
+QString RdpSession::clipboardFromRdp(const QByteArray &data) {
+    QString text;
+    text.reserve(data.size() / 2);
+    for (qsizetype i = 0; i + 1 < data.size(); i += 2) {
+        const char16_t unit = char16_t(uchar(data[i]) | uchar(data[i + 1]) << 8);
+        if (unit == 0)
+            break;
+        text.append(QChar(unit));
+    }
+    return text.replace("\r\n", "\n");
+}
+
 bool RdpSession::authenticate(char **username, char **password, char **domain) {
     QString name = QString::fromUtf8(*username), secret;
     // Whatever was saved has been tried by the time FreeRDP asks.
@@ -163,6 +191,45 @@ bool RdpSession::resizeDesktop(rdpContext *context) {
 }
 
 bool RdpSession::channelConnected(const char *name, void *channel) {
+    if (strcmp(name, CLIPRDR_SVC_CHANNEL_NAME) == 0) {
+        m_clipboard = static_cast<CliprdrClientContext *>(channel);
+        m_clipboard->custom = this;
+        m_clipboard->MonitorReady = [](CliprdrClientContext *clipboard, const CLIPRDR_MONITOR_READY *) -> UINT {
+            return static_cast<RdpSession *>(clipboard->custom)->clipboardReady(clipboard);
+        };
+        // The server copied something: take its text, if it has any.
+        m_clipboard->ServerFormatList = [](CliprdrClientContext *clipboard, const CLIPRDR_FORMAT_LIST *list) -> UINT {
+            CLIPRDR_FORMAT_LIST_RESPONSE response = {};
+            response.common.msgType = CB_FORMAT_LIST_RESPONSE;
+            response.common.msgFlags = CB_RESPONSE_OK;
+            if (const UINT error = clipboard->ClientFormatListResponse(clipboard, &response))
+                return error;
+            for (UINT32 i = 0; i < list->numFormats; ++i) {
+                if (list->formats[i].formatId != CF_UNICODETEXT)
+                    continue;
+                CLIPRDR_FORMAT_DATA_REQUEST request = {};
+                request.common.msgType = CB_FORMAT_DATA_REQUEST;
+                request.requestedFormatId = CF_UNICODETEXT;
+                return clipboard->ClientFormatDataRequest(clipboard, &request);
+            }
+            return CHANNEL_RC_OK;
+        };
+        m_clipboard->ServerFormatDataResponse = [](CliprdrClientContext *clipboard,
+                                                   const CLIPRDR_FORMAT_DATA_RESPONSE *response) -> UINT {
+            if (response->common.msgFlags & CB_RESPONSE_FAIL || !response->requestedFormatData)
+                return CHANNEL_RC_OK;
+            const QString text = clipboardFromRdp(QByteArray(reinterpret_cast<const char *>(response->requestedFormatData),
+                                                             qsizetype(response->common.dataLen)));
+            if (!text.isEmpty())
+                static_cast<RdpSession *>(clipboard->custom)->remoteClipboard(text);
+            return CHANNEL_RC_OK;
+        };
+        m_clipboard->ServerFormatDataRequest = [](CliprdrClientContext *clipboard,
+                                                  const CLIPRDR_FORMAT_DATA_REQUEST *request) -> UINT {
+            return static_cast<RdpSession *>(clipboard->custom)->clipboardRequested(clipboard, request->requestedFormatId);
+        };
+        return true;
+    }
     if (strcmp(name, DISP_DVC_CHANNEL_NAME) != 0)
         return false;
     m_display = static_cast<DispClientContext *>(channel);
@@ -176,6 +243,12 @@ bool RdpSession::channelConnected(const char *name, void *channel) {
 }
 
 bool RdpSession::channelDisconnected(const char *name) {
+    if (strcmp(name, CLIPRDR_SVC_CHANNEL_NAME) == 0) {
+        QMutexLocker lock(&m_clipboardMutex);
+        m_clipboard = nullptr;
+        m_clipboardReady = false;
+        return true;
+    }
     if (strcmp(name, DISP_DVC_CHANNEL_NAME) != 0)
         return false;
     qCInfo(lcSession).noquote() << target().logTag << "rdp display control channel closed";
@@ -192,6 +265,48 @@ void RdpSession::displayControlReady(quint32 maxAreaFactorA, quint32 maxAreaFact
     qCInfo(lcSession).noquote() << target().logTag << "rdp display control ready, max area" << m_maxArea;
     m_displayReady = true;
     wake();
+}
+
+quint32 RdpSession::clipboardReady(CliprdrClientContext *clipboard) {
+    CLIPRDR_GENERAL_CAPABILITY_SET general = {};
+    general.capabilitySetType = CB_CAPSTYPE_GENERAL;
+    general.capabilitySetLength = CB_CAPSTYPE_GENERAL_LEN;
+    general.version = CB_CAPS_VERSION_2;
+    general.generalFlags = CB_USE_LONG_FORMAT_NAMES;
+    CLIPRDR_CAPABILITIES capabilities = {};
+    capabilities.common.msgType = CB_CLIP_CAPS;
+    capabilities.cCapabilitiesSets = 1;
+    capabilities.capabilitySets = reinterpret_cast<CLIPRDR_CAPABILITY_SET *>(&general);
+    if (const UINT error = clipboard->ClientCapabilities(clipboard, &capabilities))
+        return error;
+    // The server waits to hear what this side has before it says what it has.
+    QMutexLocker lock(&m_clipboardMutex);
+    m_clipboardReady = true;
+    return offerClipboard(clipboard);
+}
+
+quint32 RdpSession::offerClipboard(CliprdrClientContext *clipboard) {
+    CLIPRDR_FORMAT text = {CF_UNICODETEXT, nullptr};
+    CLIPRDR_FORMAT_LIST list = {};
+    list.common.msgType = CB_FORMAT_LIST;
+    list.numFormats = m_clipboardText.isEmpty() ? 0 : 1;
+    list.formats = &text;
+    return clipboard->ClientFormatList(clipboard, &list);
+}
+
+quint32 RdpSession::clipboardRequested(CliprdrClientContext *clipboard, quint32 format) {
+    QByteArray data;
+    if (format == CF_UNICODETEXT) {
+        QMutexLocker lock(&m_clipboardMutex);
+        if (!m_clipboardText.isEmpty())
+            data = clipboardToRdp(m_clipboardText);
+    }
+    CLIPRDR_FORMAT_DATA_RESPONSE response = {};
+    response.common.msgType = CB_FORMAT_DATA_RESPONSE;
+    response.common.msgFlags = data.isEmpty() ? CB_RESPONSE_FAIL : CB_RESPONSE_OK;
+    response.common.dataLen = UINT32(data.size());
+    response.requestedFormatData = reinterpret_cast<const BYTE *>(data.constData());
+    return clipboard->ClientFormatDataResponse(clipboard, &response);
 }
 
 void RdpSession::applyViewport(rdpContext *context) {
@@ -270,6 +385,14 @@ void RdpSession::send(rdpContext *context, const Input &input) {
         m_wanted = input.viewport;
         m_wantedScale = input.scale;
         break;
+    case Input::Clipboard: {
+        QMutexLocker lock(&m_clipboardMutex);
+        m_clipboardText = input.text;
+        // Before the channel is ready, the offer goes with its greeting.
+        if (m_clipboard && m_clipboardReady)
+            offerClipboard(m_clipboard);
+        break;
+    }
     }
 }
 
@@ -318,6 +441,7 @@ void RdpSession::run() {
     freerdp_settings_set_bool(settings, FreeRDP_SupportDisplayControl, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_DynamicResolutionUpdate, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_AudioPlayback, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, TRUE);
     freerdp_set_connection_type(settings, CONNECTION_TYPE_AUTODETECT);
     m_wanted = target().viewport;
     m_wantedScale = target().scale;
@@ -402,5 +526,6 @@ void RdpSession::run() {
         m_context = nullptr;
     }
     m_display = nullptr;
+    m_clipboard = nullptr;
     freerdp_client_context_free(context);
 }

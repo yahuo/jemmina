@@ -60,6 +60,8 @@ public:
     void wheel(const QPoint &position, const QPoint &angleDelta);
     void key(quint32 keycode, quint32 keysym, bool down);
     void setViewport(const QSize &pixels, qreal scale);
+    // Text copied on this machine, for the remote desktop's clipboard.
+    void setClipboardText(const QString &text);
 
     void answerCredentials(const QString &username, const QString &password);
     void answerCertificate(bool accept);
@@ -69,12 +71,14 @@ signals:
     void stateChanged();
     void frameChanged();
     void remoteSizeChanged();
+    // Text copied on the remote desktop.
+    void remoteClipboardChanged(const QString &text);
     void credentialsRequested(bool needsUsername, const QString &username);
     void certificateRequested(const QString &host, const QString &fingerprint, bool changed);
 
 protected:
     struct Input {
-        enum Type { Pointer, Wheel, Key, Viewport } type;
+        enum Type { Pointer, Wheel, Key, Viewport, Clipboard } type;
         QPoint position;
         Qt::MouseButtons buttons;
         QPoint delta;
@@ -84,6 +88,7 @@ protected:
         QSize viewport;
         qreal scale = 1;
         quint64 frameTag = 0;
+        QString text;
     };
 
     // The session's thread: connect, serve until stopping() or the server
@@ -107,6 +112,7 @@ protected:
     // thread together with `remoteSize`, and carried back on pointer/wheel inputs.
     void publish(const QImage &frame, quint64 tag = 0);
     void connected();
+    void remoteClipboard(const QString &text);
     void fail(const QString &error, bool authFailed = false);
     // Block until the window answers; false when it declined or the session
     // is stopping.
