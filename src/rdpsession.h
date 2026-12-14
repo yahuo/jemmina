@@ -75,8 +75,5 @@ private:
     // Shared by run()'s thread and the clipboard channel's.
     QMutex m_clipboardMutex;
     bool m_clipboardReady = false;
-    // localCopies() when each request for the server's text still unanswered
-    // was made, oldest first.
-    QList<quint64> m_clipboardFetches;
     QString m_clipboardText;
 };

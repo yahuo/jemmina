@@ -210,33 +210,18 @@ bool RdpSession::channelConnected(const char *name, void *channel) {
                 CLIPRDR_FORMAT_DATA_REQUEST request = {};
                 request.common.msgType = CB_FORMAT_DATA_REQUEST;
                 request.requestedFormatId = CF_UNICODETEXT;
-                auto *session = static_cast<RdpSession *>(clipboard->custom);
-                QMutexLocker lock(&session->m_clipboardMutex);
-                session->m_clipboardFetches.append(session->localCopies());
-                const UINT error = clipboard->ClientFormatDataRequest(clipboard, &request);
-                if (error)
-                    session->m_clipboardFetches.removeLast();
-                return error;
+                return clipboard->ClientFormatDataRequest(clipboard, &request);
             }
             return CHANNEL_RC_OK;
         };
         m_clipboard->ServerFormatDataResponse = [](CliprdrClientContext *clipboard,
                                                    const CLIPRDR_FORMAT_DATA_RESPONSE *response) -> UINT {
-            auto *session = static_cast<RdpSession *>(clipboard->custom);
-            quint64 asked;
-            {
-                // Answers come in the order asked.
-                QMutexLocker lock(&session->m_clipboardMutex);
-                if (session->m_clipboardFetches.isEmpty())
-                    return CHANNEL_RC_OK;
-                asked = session->m_clipboardFetches.takeFirst();
-            }
             if (response->common.msgFlags & CB_RESPONSE_FAIL || !response->requestedFormatData)
                 return CHANNEL_RC_OK;
             const QString text = clipboardFromRdp(QByteArray(reinterpret_cast<const char *>(response->requestedFormatData),
                                                              qsizetype(response->common.dataLen)));
             if (!text.isEmpty())
-                session->remoteClipboard(text, asked);
+                static_cast<RdpSession *>(clipboard->custom)->remoteClipboard(text);
             return CHANNEL_RC_OK;
         };
         m_clipboard->ServerFormatDataRequest = [](CliprdrClientContext *clipboard,
