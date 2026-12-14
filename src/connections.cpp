@@ -26,18 +26,15 @@ QVariant ConnectionStore::data(const QModelIndex &index, int role) const {
     const Connection &connection = m_all[m_visible[index.row()]];
     switch (role) {
     case IdRole: return connection.id;
-    case TitleRole: return connection.title();
+    case NameRole: return connection.name;
     case ProtocolRole: return connection.protocol;
-    case AddressRole: return connection.address;
-    case UsernameRole: return connection.username;
     case LastUsedRole: return connection.lastUsed;
     }
     return {};
 }
 
 QHash<int, QByteArray> ConnectionStore::roleNames() const {
-    return {{IdRole, "connectionId"}, {TitleRole, "title"},       {ProtocolRole, "protocol"},
-            {AddressRole, "address"}, {UsernameRole, "username"}, {LastUsedRole, "lastUsed"}};
+    return {{IdRole, "connectionId"}, {NameRole, "name"}, {ProtocolRole, "protocol"}, {LastUsedRole, "lastUsed"}};
 }
 
 void ConnectionStore::setFilter(const QString &filter) {
@@ -218,7 +215,9 @@ void ConnectionStore::write() {
 void ConnectionStore::refresh() {
     beginResetModel();
     std::sort(m_all.begin(), m_all.end(), [](const Connection &a, const Connection &b) {
-        const int order = a.title().compare(b.title(), Qt::CaseInsensitive);
+        if (a.name.isEmpty() != b.name.isEmpty())
+            return b.name.isEmpty();
+        const int order = a.name.compare(b.name, Qt::CaseInsensitive);
         return order != 0 ? order < 0 : a.id < b.id;
     });
     m_visible.clear();

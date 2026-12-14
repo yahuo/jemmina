@@ -2,17 +2,15 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// One saved connection in the list: its protocol, its name, where it goes,
-// and when it was last used.
+// One saved connection in the list: its protocol, its name, and when it was
+// last used. The address stays in the editor, out of sight on the list.
 Rectangle {
     id: row
 
     required property int index
     required property string connectionId
-    required property string title
+    required property string name
     required property string protocol
-    required property string address
-    required property string username
     required property var lastUsed
 
     readonly property color dim: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.6)
@@ -29,7 +27,7 @@ Rectangle {
     }
 
     width: ListView.view.width
-    height: 60
+    height: 48
     radius: Math.min(4, theme.radius)
     color: ListView.isCurrentItem ? theme.colors.selection
          : hover.hovered ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.05) : "transparent"
@@ -53,6 +51,7 @@ Rectangle {
         Rectangle {
             Layout.preferredWidth: 46
             Layout.preferredHeight: 22
+            Layout.alignment: Qt.AlignVCenter
             radius: Math.min(4, theme.radius)
             color: "transparent"
             border.color: row.tagColor
@@ -68,33 +67,26 @@ Rectangle {
             }
         }
 
-        ColumnLayout {
+        Label {
+            objectName: "rowTitle"
             Layout.fillWidth: true
-            spacing: 2
-
-            Label {
-                Layout.fillWidth: true
-                text: row.title
-                font.pixelSize: 15
-                elide: Text.ElideRight
-                // Said outright, so that mirroring turns it round as well.
-                horizontalAlignment: Text.AlignLeft
-            }
-            Label {
-                Layout.fillWidth: true
-                visible: text !== row.title
-                text: row.username !== "" ? row.username + "@" + row.address : row.address
-                color: row.dim
-                font.pixelSize: 12
-                elide: Text.ElideRight
-                horizontalAlignment: Text.AlignLeft
-            }
+            Layout.alignment: Qt.AlignVCenter
+            text: row.name !== "" ? row.name : qsTr("Unnamed connection")
+            color: row.name !== "" ? theme.foreground : row.dim
+            font.pixelSize: 15
+            elide: Text.ElideRight
+            // Said outright, so that mirroring turns it round as well.
+            horizontalAlignment: Text.AlignLeft
+            verticalAlignment: Text.AlignVCenter
         }
 
         Label {
+            objectName: "rowDate"
+            Layout.alignment: Qt.AlignVCenter
             text: row.lastUsed > 0 ? row.dateText(translator.language) : ""
             color: row.dim
             font.pixelSize: 12
+            verticalAlignment: Text.AlignVCenter
         }
     }
 

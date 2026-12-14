@@ -49,6 +49,16 @@ QQuickItem *item(QQuickItem *from, const QString &name) {
     return nullptr;
 }
 
+void collectTexts(QQuickItem *from, QStringList *texts) {
+    if (!from || !from->isVisible())
+        return;
+    const QVariant text = from->property("text");
+    if (text.isValid() && !text.toString().isEmpty())
+        *texts << text.toString();
+    for (auto *child : from->childItems())
+        collectTexts(child, texts);
+}
+
 // A hyprctl that answers with response.json beside it and counts its calls.
 QString fakeHyprctl(const QString &directory) {
     const QString command = directory + "/hyprctl";
@@ -1304,6 +1314,100 @@ private slots:
         // A Material popup animates out: `opened` drops at once, `visible` after.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void listHidesConnectionAddresses() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        MemorySecrets secrets;
+        Backend backend(dir.path(), &secrets);
+        const QString named = backend.saveConnection(
+            {{"name", "MacBook"}, {"protocol", "applehp"}, {"address", "192.0.2.10"}, {"username", "demo-user"}});
+        const QString unnamed = backend.saveConnection(
+            {{"protocol", "rdp"}, {"address", "192.0.2.20"}, {"username", "sample-user"}});
+
+        // Named connections sort ahead of unnamed ones, never by the hidden address.
+        QCOMPARE(backend.connections()->idAt(0), named);
+        QCOMPARE(backend.connections()->idAt(1), unnamed);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *list = item(window->contentItem(), "list");
+        QVERIFY(list);
+        auto rowAt = [&](int index) -> QQuickItem * {
+            QQuickItem *delegate = nullptr;
+            QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, delegate), Q_ARG(int, index));
+            return delegate;
+        };
+        QTRY_VERIFY(rowAt(0) && rowAt(1));
+
+        // The named row shows only its protocol and name, never its address or username.
+        QQuickItem *namedRow = rowAt(0);
+        QCOMPARE(namedRow->height(), 48.0);
+        QCOMPARE(item(namedRow, "rowTitle")->property("text").toString(), QString("MacBook"));
+        QStringList namedTexts;
+        collectTexts(namedRow, &namedTexts);
+        QVERIFY(namedTexts.contains("MAC"));
+        QVERIFY(namedTexts.contains("MacBook"));
+        for (const QString &text : namedTexts) {
+            QVERIFY2(!text.contains("192.0.2.10"), qPrintable(text));
+            QVERIFY2(!text.contains("demo-user"), qPrintable(text));
+        }
+
+        // An unnamed connection falls back to a placeholder rather than exposing its address.
+        QQuickItem *unnamedRow = rowAt(1);
+        QCOMPARE(unnamedRow->height(), 48.0);
+        QCOMPARE(item(unnamedRow, "rowTitle")->property("text").toString(), QString("Unnamed connection"));
+        QStringList unnamedTexts;
+        collectTexts(unnamedRow, &unnamedTexts);
+        QVERIFY(unnamedTexts.contains("RDP"));
+        QVERIFY(unnamedTexts.contains("Unnamed connection"));
+        for (const QString &text : unnamedTexts) {
+            QVERIFY2(!text.contains("192.0.2.20"), qPrintable(text));
+            QVERIFY2(!text.contains("sample-user"), qPrintable(text));
+        }
+
+        // Pressing E still shows and allows editing the address for both rows.
+        auto *editor = window->findChild<QObject *>("editor");
+        QVERIFY(editor);
+        auto *editorContent = editor->property("contentItem").value<QQuickItem *>();
+        QVERIFY(editorContent);
+
+        QTest::keyClick(window, Qt::Key_E);
+        QTRY_VERIFY(editor->property("opened").toBool());
+        QCOMPARE(item(editorContent, "addressField")->property("text").toString(), QString("192.0.2.10"));
+        QCOMPARE(item(editorContent, "nameField")->property("text").toString(), QString("MacBook"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!editor->property("visible").toBool());
+
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(list->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_E);
+        QTRY_VERIFY(editor->property("opened").toBool());
+        QCOMPARE(item(editorContent, "addressField")->property("text").toString(), QString("192.0.2.20"));
+        QCOMPARE(item(editorContent, "nameField")->property("text").toString(), QString());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!editor->property("visible").toBool());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
