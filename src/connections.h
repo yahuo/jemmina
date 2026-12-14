@@ -5,7 +5,7 @@
 #include <QVariantMap>
 
 // The saved connections, kept in one JSON file and shown as a list sorted by
-// title. Passwords are never in it; they live in the keyring (see secrets.h).
+// name. Passwords are never in it; they live in the keyring (see secrets.h).
 class ConnectionStore : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
@@ -14,7 +14,7 @@ class ConnectionStore : public QAbstractListModel {
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
 
 public:
-    enum Role { IdRole = Qt::UserRole + 1, TitleRole, ProtocolRole, AddressRole, UsernameRole, LastUsedRole };
+    enum Role { IdRole = Qt::UserRole + 1, NameRole, ProtocolRole, LastUsedRole };
 
     struct Connection {
         QString id;
