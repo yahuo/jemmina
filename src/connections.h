@@ -26,6 +26,8 @@ public:
         QString username;
         QString domain;
         qint64 lastUsed = 0;
+        // In-memory only. An open window must not overwrite a newer login.
+        quint64 loginRevision = 0;
 
         QString title() const { return name.isEmpty() ? address : name; }
     };

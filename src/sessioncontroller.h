@@ -68,7 +68,7 @@ private:
     QString m_sessionId;
     QString m_title;
     QString m_protocol;
-    QString m_address;
+    quint64 m_loginRevision = 0;
     // Counts the opens, so a password that arrives for an earlier one is dropped.
     int m_opening = 0;
     // The saved password was turned down, so the next try asks for one.

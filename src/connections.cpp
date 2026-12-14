@@ -86,10 +86,15 @@ QString ConnectionStore::save(const QVariantMap &fields) {
     connection.domain = fields.value("domain").toString().trimmed();
 
     auto existing = std::find_if(m_all.begin(), m_all.end(), [&](const Connection &c) { return c.id == connection.id; });
-    if (existing != m_all.end())
+    if (existing != m_all.end()) {
+        if (existing->protocol != connection.protocol || existing->address != connection.address
+            || existing->username != connection.username || existing->domain != connection.domain
+            || !fields.value("password").toString().isEmpty())
+            ++connection.loginRevision;
         *existing = connection;
-    else
+    } else {
         m_all.append(connection);
+    }
     write();
     refresh();
     return connection.id;

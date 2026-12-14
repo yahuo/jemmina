@@ -934,8 +934,50 @@ private slots:
         QTRY_COMPARE(hostCtrl->session()->state(), Session::Connected);
         QVERIFY(!secrets.passwords.contains(hostId));
         QVERIFY(backend.connections()->find(hostId)->username.isEmpty());
+        QCOMPARE(backend.connections()->find(hostId)->lastUsed, 0);
         hostCtrl->closeSession();
         QVERIFY(backend.controllers().isEmpty());
+    }
+
+    void editingLoginWhileConnecting_data() {
+        QTest::addColumn<QString>("field");
+        QTest::newRow("user") << QString("username");
+        QTest::newRow("domain") << QString("domain");
+        QTest::newRow("password") << QString("password");
+    }
+
+    void editingLoginWhileConnecting() {
+        QFETCH(QString, field);
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        FakePlan plan;
+        plan.asks = true;
+        int starts = 0;
+        Backend backend(dir.path(), &secrets, [&](const QString &) {
+            ++starts;
+            return new FakeSession(plan);
+        });
+        QVariantMap fields{{"protocol", "rdp"}, {"address", "desk.local"}, {"username", "ada"}, {"domain", "LAB"}};
+        const QString id = backend.saveConnection(fields);
+        fields["id"] = id;
+
+        // An edited login invalidates the pending keyring lookup.
+        QVERIFY(backend.open(id));
+        fields[field] = "changed";
+        backend.saveConnection(fields);
+        QTRY_VERIFY(backend.controllers().isEmpty());
+        QCOMPARE(starts, 0);
+
+        // A successful sign-in in an older window cannot replace the edited credentials.
+        auto *controller = backend.open(id);
+        QVERIFY(controller);
+        QTRY_COMPARE(controller->question().value("kind").toString(), QString("credentials"));
+        fields[field] = "latest";
+        backend.saveConnection(fields);
+        controller->answerCredentials("ada", "old-password", true);
+        QTRY_COMPARE(controller->session()->state(), Session::Connected);
+        QCOMPARE(secrets.passwords.value(id), fields.value("password").toString());
+        QCOMPARE(backend.connections()->find(id)->lastUsed, 0);
     }
 
     void vncShowsTheDesktopAndTakesInput() {

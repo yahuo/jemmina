@@ -63,12 +63,12 @@ void SessionController::retry() {
 
 void SessionController::start(const QString &password) {
     const auto *connection = m_connections->find(m_sessionId);
-    if (!connection || connection->address != m_address || connection->protocol != m_protocol) {
+    if (!connection || connection->loginRevision != m_loginRevision) {
         closeSession();
         return;
     }
     Session::Target target;
-    if (!ConnectionStore::parseAddress(m_address, &target.host, &target.port)
+    if (!ConnectionStore::parseAddress(connection->address, &target.host, &target.port)
         || (m_protocol == "omarchy" && target.port != 0)) {
         closeSession();
         return;
@@ -106,14 +106,13 @@ void SessionController::start(const QString &password) {
 void SessionController::sessionStateChanged() {
     if (m_session->state() == Session::Connected) {
         const auto *connection = m_connections->find(m_sessionId);
-        const bool sameTarget = connection && connection->address == m_address && connection->protocol == m_protocol;
-        // Only what got the user in is worth keeping, and only for the target this session reached.
-        if (sameTarget && m_remember && !m_typedPassword.isEmpty())
-            m_secrets->store(m_sessionId, connection->title(), m_typedPassword);
-        if (sameTarget && connection->username.isEmpty() && !m_typedUsername.isEmpty())
-            m_connections->setUsername(m_sessionId, m_typedUsername);
-        if (connection)
+        if (connection && connection->loginRevision == m_loginRevision) {
+            if (m_remember && !m_typedPassword.isEmpty())
+                m_secrets->store(m_sessionId, connection->title(), m_typedPassword);
+            if (connection->username.isEmpty() && !m_typedUsername.isEmpty())
+                m_connections->setUsername(m_sessionId, m_typedUsername);
             m_connections->touch(m_sessionId);
+        }
         // The window may have settled on its size while this was connecting.
         m_session->setViewport(m_viewport, m_scale);
     } else if (m_session->state() == Session::Closed) {
@@ -133,7 +132,7 @@ void SessionController::snapshotConnection() {
         return;
     m_title = connection->title();
     m_protocol = connection->protocol;
-    m_address = connection->address;
+    m_loginRevision = connection->loginRevision;
 }
 
 void SessionController::closeSession() {
