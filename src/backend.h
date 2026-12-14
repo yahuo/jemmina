@@ -28,13 +28,10 @@ class Backend : public QObject {
 
 public:
     using SessionFactory = std::function<Session *(const QString &protocol)>;
-    // Starts a program of its own, and says whether it started.
-    using Launcher = std::function<bool(const QString &program, const QStringList &arguments)>;
 
-    // Tests pass a temp directory, a store of their own, fake sessions, and
-    // a launcher that starts nothing.
+    // Tests pass a temp directory, a store of their own, and fake sessions.
     explicit Backend(const QString &configDirectory = {}, SecretStore *secrets = nullptr, SessionFactory factory = {},
-                     Launcher launcher = {}, QObject *parent = nullptr);
+                     QObject *parent = nullptr);
     ~Backend() override;
 
     ConnectionStore *connections() { return &m_connections; }
@@ -69,7 +66,6 @@ signals:
 
 private:
     void start(const QString &password);
-    void openRemoteOmarchy(const ConnectionStore::Connection &connection);
     void sessionStateChanged();
     void drop();
     void setQuestion(const QVariantMap &question);
@@ -78,7 +74,6 @@ private:
     ConnectionStore m_connections;
     SecretStore *m_secrets;
     SessionFactory m_factory;
-    Launcher m_launcher;
     Session *m_session = nullptr;
     QString m_sessionId;
     // Counts the opens, so a password that arrives for an earlier one is dropped.

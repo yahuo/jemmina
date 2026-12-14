@@ -163,6 +163,8 @@ bool ConnectionStore::parseAddress(const QString &address, QString *host, int *p
 }
 
 int ConnectionStore::defaultPort(const QString &protocol) {
+    if (protocol == "omarchy")
+        return 0;
     return protocol == "rdp" ? 3389 : 5900;
 }
 

@@ -35,7 +35,7 @@ jobs:
       - name: Install dependencies
         run: |
           pacman -S --noconfirm --needed \
-            base-devel cmake pkgconf dbus go \
+            base-devel cmake pkgconf dbus go rust \
             qt6-base qt6-declarative qt6-svg qt6-wayland \
             freerdp libvncserver libsecret ffmpeg libva libdrm \
             wayland wayland-protocols ttf-dejavu

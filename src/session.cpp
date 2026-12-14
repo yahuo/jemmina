@@ -86,6 +86,7 @@ void Session::pointer(const QPoint &position, Qt::MouseButtons buttons) {
     input.type = Input::Pointer;
     input.position = position;
     input.buttons = buttons;
+    input.frameTag = m_frameTag;
     enqueue(input);
 }
 
@@ -94,6 +95,7 @@ void Session::wheel(const QPoint &position, const QPoint &angleDelta) {
     input.type = Input::Wheel;
     input.position = position;
     input.delta = angleDelta;
+    input.frameTag = m_frameTag;
     enqueue(input);
 }
 
@@ -127,16 +129,17 @@ QImage Session::opaqueCopy(const uchar *pixels, int width, int height, qsizetype
     return image;
 }
 
-void Session::publish(const QImage &frame) {
+void Session::publish(const QImage &frame, quint64 tag) {
     {
         QMutexLocker lock(&m_frameMutex);
         m_frame = frame;
     }
-    QMetaObject::invokeMethod(this, [this, size = frame.size()] {
+    QMetaObject::invokeMethod(this, [this, size = frame.size(), tag] {
         if (size != m_remoteSize) {
             m_remoteSize = size;
             emit remoteSizeChanged();
         }
+        m_frameTag = tag;
         emit frameChanged();
     }, Qt::QueuedConnection);
 }

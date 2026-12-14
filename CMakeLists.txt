@@ -73,6 +73,27 @@ target_include_directories(applehp PUBLIC "${APPLEHP_DIR}/src" "${APPLEHP_DIR}/g
 target_link_libraries(applehp PUBLIC "${applehp_archive}" PkgConfig::APPLEHP_DEPS Threads::Threads m)
 add_dependencies(applehp applehp_bridge_build)
 
+# Omarchy's remote desktop protocol (omacom/gliff), built as a Rust static
+# library with a C ABI, alongside the Go bridge for macOS above.
+find_program(CARGO_EXECUTABLE NAMES cargo HINTS "$ENV{HOME}/.cargo/bin" REQUIRED)
+set(gliff_dir "${CMAKE_SOURCE_DIR}/gliff")
+set(gliff_target_dir "${CMAKE_BINARY_DIR}/gliff/target")
+set(gliff_archive "${gliff_target_dir}/release/libgliff_bridge.a")
+file(GLOB_RECURSE gliff_rust_sources CONFIGURE_DEPENDS "${gliff_dir}/src/*.rs")
+add_custom_command(
+  OUTPUT "${gliff_archive}"
+  COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${gliff_target_dir}"
+    "${CARGO_EXECUTABLE}" build --release --manifest-path "${gliff_dir}/Cargo.toml" --locked
+  DEPENDS "${gliff_dir}/Cargo.toml" "${gliff_dir}/Cargo.lock" ${gliff_rust_sources}
+  COMMENT "Building the Omarchy (gliff) protocol bridge"
+  VERBATIM)
+add_custom_target(gliff_bridge_build DEPENDS "${gliff_archive}")
+
+add_library(gliff_bridge INTERFACE)
+target_include_directories(gliff_bridge INTERFACE "${gliff_dir}/include")
+target_link_libraries(gliff_bridge INTERFACE "${gliff_archive}" Threads::Threads "${CMAKE_DL_LIBS}" m)
+add_dependencies(gliff_bridge gliff_bridge_build)
+
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.
 file(GLOB jemmina_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
@@ -82,7 +103,7 @@ set_source_files_properties("${inhibit_header}" "${inhibit_code}" PROPERTIES SKI
 target_include_directories(jemmina_core PUBLIC src PRIVATE "${inhibit_out}")
 target_link_libraries(jemmina_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus
-  PkgConfig::VNC PkgConfig::RDP PkgConfig::SECRET PkgConfig::WAYLAND applehp)
+  PkgConfig::VNC PkgConfig::RDP PkgConfig::SECRET PkgConfig::WAYLAND applehp gliff_bridge)
 target_compile_options(jemmina_core PUBLIC -Wall -Wextra)
 
 add_executable(jemmina src/main.cpp src/resources.qrc)
@@ -100,6 +121,9 @@ set_target_properties(fakevnc PROPERTIES AUTOMOC OFF AUTORCC OFF)
 add_dependencies(jemmina_tests fakevnc)
 add_test(NAME jemmina_tests COMMAND jemmina_tests)
 set_tests_properties(jemmina_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+add_test(NAME gliff_bridge_tests
+  COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${gliff_target_dir}"
+    "${CARGO_EXECUTABLE}" test --manifest-path "${gliff_dir}/Cargo.toml" --locked)
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.

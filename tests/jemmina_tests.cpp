@@ -1,3 +1,5 @@
+#include <QCborArray>
+#include <QCborValue>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -11,13 +13,21 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QtEndian>
 #include <QtTest>
 
 #include <QProcess>
 #include <QTcpServer>
+#include <QTcpSocket>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavutil/opt.h>
+}
 
 #include "applehpsession.h"
 #include "backend.h"
+#include "gliffsession.h"
 #include "rdpsession.h"
 #include "remoteview.h"
 #include "theme.h"
@@ -319,6 +329,247 @@ Session::Target vncTarget(int port, const QString &password = {}) {
     return target;
 }
 
+// Encodes one YUV420P plane triple into an Annex-B H.264 IDR access unit.
+QByteArray encodeH264Plane(int width, int height, const std::vector<uint8_t> &y, const std::vector<uint8_t> &u,
+                           const std::vector<uint8_t> &v) {
+    const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_H264);
+    if (!codec)
+        return {};
+    AVCodecContext *ctx = avcodec_alloc_context3(codec);
+    AVFrame *frame = av_frame_alloc();
+    AVPacket *pkt = av_packet_alloc();
+    QByteArray out;
+    if (ctx && frame && pkt) {
+        ctx->width = width;
+        ctx->height = height;
+        ctx->pix_fmt = AV_PIX_FMT_YUV420P;
+        ctx->time_base = {1, 60};
+        ctx->framerate = {60, 1};
+        ctx->gop_size = 1;
+        ctx->max_b_frames = 0;
+        ctx->color_range = AVCOL_RANGE_MPEG;
+        ctx->colorspace = AVCOL_SPC_BT709;
+        av_opt_set(ctx->priv_data, "preset", "ultrafast", 0);
+        av_opt_set(ctx->priv_data, "tune", "zerolatency", 0);
+        av_opt_set(ctx->priv_data, "crf", "0", 0);
+        if (avcodec_open2(ctx, codec, nullptr) >= 0) {
+            frame->format = AV_PIX_FMT_YUV420P;
+            frame->width = width;
+            frame->height = height;
+            frame->pts = 0;
+            if (av_frame_get_buffer(frame, 32) >= 0) {
+                for (int row = 0; row < height; ++row)
+                    std::memcpy(frame->data[0] + row * frame->linesize[0], y.data() + size_t(row) * size_t(width), size_t(width));
+                for (int row = 0; row < height / 2; ++row) {
+                    std::memcpy(frame->data[1] + row * frame->linesize[1], u.data() + size_t(row) * size_t(width / 2), size_t(width / 2));
+                    std::memcpy(frame->data[2] + row * frame->linesize[2], v.data() + size_t(row) * size_t(width / 2), size_t(width / 2));
+                }
+                if (avcodec_send_frame(ctx, frame) >= 0 && avcodec_send_frame(ctx, nullptr) >= 0) {
+                    while (avcodec_receive_packet(ctx, pkt) >= 0) {
+                        out.append(reinterpret_cast<const char *>(pkt->data), pkt->size);
+                        av_packet_unref(pkt);
+                    }
+                }
+            }
+        }
+    }
+    av_packet_free(&pkt);
+    av_frame_free(&frame);
+    avcodec_free_context(&ctx);
+    return out;
+}
+
+// Encodes a 64x48 test image as gliff H.264 payload(s).
+// Single420 paints red on the left and blue on the right. Dual420 paints a
+// 2x2 sub-block chroma pattern (even/even=red, even/odd=green, odd rows=blue)
+// so both aux.UV (odd columns) and aux.Y (odd rows) recombination are verified.
+void encodeGliffTestFrame(bool dual, int width, int height, QByteArray *mainOut, QByteArray *auxOut) {
+    // BT.709 limited-range YUV for pure red, green, and blue.
+    const uint8_t redY = 63, redU = 102, redV = 240;
+    const uint8_t greenY = 173, greenU = 42, greenV = 26;
+    const uint8_t blueY = 32, blueU = 240, blueV = 118;
+
+    const size_t n = size_t(width) * size_t(height);
+    std::vector<uint8_t> y444(n), u444(n), v444(n);
+    for (int row = 0; row < height; ++row) {
+        for (int col = 0; col < width; ++col) {
+            const size_t idx = size_t(row) * size_t(width) + size_t(col);
+            if (!dual) {
+                const bool left = col < width / 2;
+                y444[idx] = left ? redY : blueY;
+                u444[idx] = left ? redU : blueU;
+                v444[idx] = left ? redV : blueV;
+            } else if ((row & 1) == 1) {
+                y444[idx] = blueY;
+                u444[idx] = blueU;
+                v444[idx] = blueV;
+            } else if ((col & 1) == 1) {
+                y444[idx] = greenY;
+                u444[idx] = greenU;
+                v444[idx] = greenV;
+            } else {
+                y444[idx] = redY;
+                u444[idx] = redU;
+                v444[idx] = redV;
+            }
+        }
+    }
+
+    const size_t cn = size_t(width / 2) * size_t(height / 2);
+    std::vector<uint8_t> mainU(cn), mainV(cn);
+    for (int by = 0; by < height / 2; ++by) {
+        for (int bx = 0; bx < width / 2; ++bx) {
+            const size_t src = size_t(2 * by) * size_t(width) + size_t(2 * bx);
+            const size_t dst = size_t(by) * size_t(width / 2) + size_t(bx);
+            mainU[dst] = u444[src];
+            mainV[dst] = v444[src];
+        }
+    }
+    *mainOut = encodeH264Plane(width, height, y444, mainU, mainV);
+    auxOut->clear();
+    if (!dual)
+        return;
+
+    std::vector<uint8_t> auxY(n), auxU(cn), auxV(cn);
+    const int halfH = height / 2;
+    for (int by = 0; by < halfH; ++by) {
+        std::memcpy(auxY.data() + size_t(by) * size_t(width), u444.data() + size_t(2 * by + 1) * size_t(width), size_t(width));
+        std::memcpy(auxY.data() + size_t(halfH + by) * size_t(width), v444.data() + size_t(2 * by + 1) * size_t(width), size_t(width));
+        for (int bx = 0; bx < width / 2; ++bx) {
+            const size_t src = size_t(2 * by) * size_t(width) + size_t(2 * bx + 1);
+            const size_t dst = size_t(by) * size_t(width / 2) + size_t(bx);
+            auxU[dst] = u444[src];
+            auxV[dst] = v444[src];
+        }
+    }
+    *auxOut = encodeH264Plane(width, height, auxY, auxU, auxV);
+}
+
+// A minimal in-process gliff v1 server over TCP for end-to-end GliffSession tests.
+class FakeGliffServer : public QObject {
+public:
+    FakeGliffServer(bool dual, quint32 scaleMilli = 2000, const QString &failMessage = {})
+        : m_dual(dual), m_scaleMilli(scaleMilli), m_failMessage(failMessage) {
+        m_server.listen(QHostAddress::LocalHost);
+        port = m_server.serverPort();
+        connect(&m_server, &QTcpServer::newConnection, this, [this] {
+            m_socket = m_server.nextPendingConnection();
+            connect(m_socket, &QTcpSocket::readyRead, this, &FakeGliffServer::onReadyRead);
+        });
+    }
+
+    int port = 0;
+    QStringList seen;
+
+    void sendStreamConfig(int width, int height, quint32 scaleMilli) {
+        if (!m_socket)
+            return;
+        sendFrame(QCborArray{
+            1,
+            QCborArray{1, m_dual ? 1 : 2, 1, width, height, qint64(scaleMilli), QByteArray(),
+                       QCborValue(QCborValue::Null), width, height, 60},
+        });
+    }
+
+    void sendVideoFrame(quint64 frameId, int width, int height) {
+        if (!m_socket)
+            return;
+        QByteArray mainData, auxData;
+        encodeGliffTestFrame(m_dual, width, height, &mainData, &auxData);
+        sendFrame(QCborArray{2, QCborArray{qint64(frameId), 1000, true, QCborArray{}, mainData.size(), auxData.size()}},
+                  mainData, auxData);
+    }
+
+private:
+    void sendFrame(const QCborArray &msg, const QByteArray &p1 = {}, const QByteArray &p2 = {}) {
+        const QByteArray body = msg.toCborValue().toCbor();
+        QByteArray header(8, '\0');
+        qToLittleEndian(quint32(body.size()), header.data());
+        qToLittleEndian(quint32(p1.size() + p2.size()), header.data() + 4);
+        m_socket->write(header);
+        m_socket->write(body);
+        if (!p1.isEmpty())
+            m_socket->write(p1);
+        if (!p2.isEmpty())
+            m_socket->write(p2);
+        m_socket->flush();
+    }
+
+    void onReadyRead() {
+        m_buf.append(m_socket->readAll());
+        while (m_buf.size() >= 8) {
+            const quint32 bodyLen = qFromLittleEndian<quint32>(m_buf.constData());
+            const quint32 payloadLen = qFromLittleEndian<quint32>(m_buf.constData() + 4);
+            if (qsizetype(m_buf.size()) < qsizetype(8 + bodyLen + payloadLen))
+                return;
+            const QByteArray body = m_buf.mid(8, qsizetype(bodyLen));
+            m_buf.remove(0, qsizetype(8 + bodyLen + payloadLen));
+
+            const QCborArray outer = QCborValue::fromCbor(body).toArray();
+            const qint64 variant = outer.at(0).toInteger(-1);
+            const QCborArray fields = outer.at(1).toArray();
+            if (variant == 0) {
+                seen << "hello";
+                if (!m_failMessage.isEmpty()) {
+                    sendFrame(QCborArray{9, QCborArray{256, m_failMessage, 1}});
+                    return;
+                }
+                sendFrame(QCborArray{
+                    0,
+                    QCborArray{
+                        1,
+                        QCborArray{true, QStringLiteral("HEADLESS-1")},
+                        QCborArray{QCborArray{QStringLiteral("HEADLESS-1"), 64, 48, qint64(m_scaleMilli)}},
+                        QCborArray{},
+                    },
+                });
+                sendFrame(QCborArray{12, QCborArray{42}});
+                sendFrame(QCborArray{
+                    1,
+                    QCborArray{1, m_dual ? 1 : 2, 1, 64, 48, qint64(m_scaleMilli), QByteArray(),
+                               QCborValue(QCborValue::Null), 64, 48, 60},
+                });
+                QByteArray mainData, auxData;
+                encodeGliffTestFrame(m_dual, 64, 48, &mainData, &auxData);
+                sendFrame(QCborArray{2, QCborArray{1, 1000, true, QCborArray{}, mainData.size(), auxData.size()}},
+                          mainData, auxData);
+            } else if (variant == 1) {
+                seen << QString("resize %1 %2 %3")
+                            .arg(fields.at(0).toInteger())
+                            .arg(fields.at(1).toInteger())
+                            .arg(qRound(fields.at(2).toDouble() * 100));
+            } else if (variant == 2) {
+                seen << QString("key %1 %2").arg(fields.at(0).toInteger()).arg(fields.at(1).toBool() ? 1 : 0);
+            } else if (variant == 3) {
+                seen << QString("motion %1 %2")
+                            .arg(qRound(fields.at(0).toDouble()))
+                            .arg(qRound(fields.at(1).toDouble()));
+            } else if (variant == 4) {
+                seen << QString("button %1 %2").arg(fields.at(0).toInteger()).arg(fields.at(1).toBool() ? 1 : 0);
+            } else if (variant == 5) {
+                seen << QString("axis %1 %2 %3 %4")
+                            .arg(fields.at(0).toInteger())
+                            .arg(qRound(fields.at(1).toDouble()))
+                            .arg(fields.at(2).isNull() ? QStringLiteral("none") : QString::number(fields.at(2).toInteger()))
+                            .arg(fields.at(3).toBool() ? 1 : 0);
+            } else if (variant == 6) {
+                seen << QString("frameack %1").arg(fields.at(0).toInteger());
+            } else if (variant == 12) {
+                seen << "bye";
+            } else if (variant == 16) {
+                seen << QString("pong %1").arg(fields.at(0).toInteger());
+            }
+        }
+    }
+
+    bool m_dual;
+    quint32 m_scaleMilli;
+    QString m_failMessage;
+    QTcpServer m_server;
+    QTcpSocket *m_socket = nullptr;
+    QByteArray m_buf;
+};
+
 // A key press or release as the desktop delivers one, with the XKB keycode
 // QTest's own key events lack.
 void sendNativeKey(QWindow *window, QEvent::Type type, int key, quint32 keycode, quint32 keysym,
@@ -401,18 +652,17 @@ private slots:
         QCOMPARE(backend.connections()->total(), 0);
     }
 
-    void anotherOmarchyOpensInGliff() {
-        // Omarchy's own remote desktop is a program: the connection is
-        // handed to it, and this window stays on its list.
+    void anotherOmarchyOpensInTheWindow() {
+        // Another Omarchy machine connects through the embedded gliff bridge
+        // in the same window, using SSH keys rather than the keyring.
         QTemporaryDir dir;
         MemorySecrets secrets;
-        QList<QStringList> launched;
-        bool starts = true;
-        Backend backend(dir.path(), &secrets, [](const QString &) -> Session * { return nullptr; },
-                        [&](const QString &program, const QStringList &arguments) {
-                            launched << (QStringList{program} + arguments);
-                            return starts;
-                        });
+        QList<FakeSession *> made;
+        QStringList protocols;
+        Backend backend(dir.path(), &secrets, [&](const QString &protocol) {
+            protocols << protocol;
+            return made.emplaceBack(new FakeSession({}));
+        });
         const QString desk = backend.saveConnection(
             {{"name", "Desk"}, {"protocol", "omarchy"}, {"address", "desk.local"}, {"username", "ada"}, {"password", "unused"}});
         const QString alias = backend.saveConnection({{"protocol", "omarchy"}, {"address", "homelab"}});
@@ -421,17 +671,28 @@ private slots:
         QVERIFY(backend.saveConnection({{"protocol", "omarchy"}, {"address", "desk.local:2222"}}).isEmpty());
 
         backend.open(desk);
-        backend.open(alias);
-        QCOMPARE(launched, (QList<QStringList>{{"gliff", "ada@desk.local"}, {"gliff", "homelab"}}));
-        QVERIFY(backend.sessionId().isEmpty());
-        QVERIFY(!backend.session());
+        QCOMPARE(backend.sessionId(), desk);
+        QCOMPARE(backend.sessionProtocol(), QString("omarchy"));
+        QTRY_VERIFY(backend.session() && backend.session()->state() == Session::Connected);
+        QCOMPARE(protocols, QStringList{"omarchy"});
+        const Session::Target deskTarget = made.first()->opened();
+        QCOMPARE(deskTarget.host, QString("desk.local"));
+        QCOMPARE(deskTarget.port, 0);
+        QCOMPARE(deskTarget.username, QString("ada"));
+        QVERIFY(deskTarget.password.isEmpty());
         QVERIFY(backend.connections()->find(desk)->lastUsed > 0);
         QVERIFY(backend.notice().isEmpty());
 
-        // Without gliff, the window says how to get it.
-        starts = false;
-        backend.open(desk);
-        QVERIFY(backend.notice().contains("omarchy pkg add gliff"));
+        backend.open(alias);
+        QTRY_COMPARE(made.size(), 2);
+        QTRY_COMPARE(backend.session()->state(), Session::Connected);
+        QCOMPARE(made.last()->opened().host, QString("homelab"));
+        QCOMPARE(made.last()->opened().port, 0);
+        QVERIFY(made.last()->opened().username.isEmpty());
+
+        backend.closeSession();
+        QVERIFY(backend.sessionId().isEmpty());
+        QVERIFY(!backend.session());
     }
 
     void searchNarrowsTheList() {
@@ -657,6 +918,157 @@ private slots:
         QCOMPARE(RdpSession::scancodeFor(105), quint32(0x11d));
         QCOMPARE(RdpSession::scancodeFor(113), quint32(0x14b));
         QCOMPARE(RdpSession::scancodeFor(0), quint32(0));
+    }
+
+    void gliffHelpersMapAddressesInputAndResize() {
+        QCOMPARE(GliffSession::destinationFor("desk.local", ""), QString("desk.local"));
+        QCOMPARE(GliffSession::destinationFor("desk.local", "ada"), QString("ada@desk.local"));
+        QCOMPARE(GliffSession::evdevKeycodeFor(38), quint32(30));
+        QCOMPARE(GliffSession::evdevKeycodeFor(9), quint32(1));
+        QCOMPARE(GliffSession::evdevKeycodeFor(8), quint32(0));
+        QCOMPARE(GliffSession::evdevKeycodeFor(0), quint32(0));
+        QCOMPARE(GliffSession::toLogical(QPoint(40, 20), 2000), QPointF(20.0, 10.0));
+        QCOMPARE(GliffSession::toLogical(QPoint(40, 20), 1000), QPointF(40.0, 20.0));
+
+        QVERIFY(!GliffSession::resizeFor(QSize(40, 40), 1.0).valid());
+        const auto resized = GliffSession::resizeFor(QSize(1921, 1081), 1.5);
+        QCOMPARE(resized.width, quint32(1920));
+        QCOMPARE(resized.height, quint32(1080));
+        QVERIFY(qAbs(resized.scale - 1.5f) < 0.001f);
+        const auto clamped = GliffSession::resizeFor(QSize(5000, 3000), 10.0);
+        QCOMPARE(clamped.width, quint32(3840));
+        QCOMPARE(clamped.height, quint32(2160));
+        QVERIFY(qAbs(clamped.scale - 4.0f) < 0.001f);
+    }
+
+    void gliffSaysWhenNothingAnswers() {
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost));
+        const int port = probe.serverPort();
+        probe.close();
+
+        GliffSession session;
+        session.open(vncTarget(port));
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Closed, 15000);
+        QVERIFY2(!session.error().isEmpty(), "a refused connection has to say why");
+        QVERIFY(!session.authFailed());
+    }
+
+    void gliffShowsTheDesktopAndTakesInput_data() {
+        QTest::addColumn<bool>("dual");
+        QTest::newRow("single420") << false;
+        QTest::newRow("dual420") << true;
+    }
+
+    void gliffShowsTheDesktopAndTakesInput() {
+        QFETCH(bool, dual);
+        FakeGliffServer server(dual, 2000);
+
+        GliffSession session;
+        Session::Target target = vncTarget(server.port);
+        target.viewport = QSize(1280, 720);
+        target.scale = 1.5;
+        session.open(target);
+
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Connected, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(session.remoteSize(), QSize(64, 48), 5000);
+
+        const QImage frame = session.frame();
+        if (!dual) {
+            const QColor left = frame.pixelColor(8, 24);
+            const QColor right = frame.pixelColor(56, 24);
+            QVERIFY2(left.red() > 220 && left.green() < 35 && left.blue() < 35,
+                     qPrintable(QString("expected red on left, got %1").arg(left.name())));
+            QVERIFY2(right.blue() > 220 && right.red() < 35 && right.green() < 35,
+                     qPrintable(QString("expected blue on right, got %1").arg(right.name())));
+        } else {
+            const QColor evenEven = frame.pixelColor(8, 24);
+            const QColor evenOdd = frame.pixelColor(9, 24);
+            const QColor oddEven = frame.pixelColor(8, 25);
+            const QColor oddOdd = frame.pixelColor(9, 25);
+            QVERIFY2(evenEven.red() > 220 && evenEven.green() < 35 && evenEven.blue() < 35,
+                     qPrintable(QString("expected red at even/even, got %1").arg(evenEven.name())));
+            QVERIFY2(evenOdd.green() > 220 && evenOdd.red() < 35 && evenOdd.blue() < 35,
+                     qPrintable(QString("expected green at even/odd (aux.UV), got %1").arg(evenOdd.name())));
+            QVERIFY2(oddEven.blue() > 220 && oddEven.red() < 35 && oddEven.green() < 35,
+                     qPrintable(QString("expected blue at odd/even (aux.Y), got %1").arg(oddEven.name())));
+            QVERIFY2(oddOdd.blue() > 220 && oddOdd.red() < 35 && oddOdd.green() < 35,
+                     qPrintable(QString("expected blue at odd/odd (aux.Y), got %1").arg(oddOdd.name())));
+        }
+        QCOMPARE(qAlpha(*reinterpret_cast<const QRgb *>(frame.constBits())), 255);
+
+        // Input goes over the wire: evdev keys (deduplicating auto-repeat),
+        // logical pointer coordinates (pixels / scale), buttons, wheel, resize.
+        session.key(38, 'a', true);
+        session.key(38, 'a', true);
+        session.key(38, 'a', false);
+        session.pointer(QPoint(20, 40), Qt::LeftButton);
+        session.pointer(QPoint(20, 40), Qt::NoButton);
+        session.wheel(QPoint(20, 40), QPoint(0, 120));
+        session.setViewport(QSize(1600, 900), 2.0);
+
+        QTRY_VERIFY_WITH_TIMEOUT(server.seen.contains("resize 1600 900 200"), 5000);
+        QVERIFY(server.seen.contains("hello"));
+        QVERIFY(server.seen.contains("pong 42"));
+        QVERIFY(server.seen.contains("frameack 1"));
+        QVERIFY(server.seen.contains("resize 1280 720 150"));
+        QCOMPARE(server.seen.count("key 30 1"), 1);
+        QCOMPARE(server.seen.count("key 30 0"), 1);
+        QVERIFY(server.seen.contains("motion 10 20"));
+        QVERIFY(server.seen.contains("button 272 1"));
+        QVERIFY(server.seen.contains("button 272 0"));
+        QVERIFY(server.seen.contains("axis 0 -15 -1 0"));
+
+        session.close();
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Closed, 5000);
+        QVERIFY(session.error().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(server.seen.contains("bye"), 5000);
+    }
+
+    void gliffPointerUsesPublishedFrameScale() {
+        FakeGliffServer server(false, 2000);
+        GliffSession session;
+        session.open(vncTarget(server.port));
+        QTRY_COMPARE_WITH_TIMEOUT(session.remoteSize(), QSize(64, 48), 5000);
+
+        // Announce a new scale without sending its frame yet: pointer mapping
+        // must keep using the scale of the frame still shown on screen (2000).
+        server.sendStreamConfig(32, 24, 500);
+        QTest::qWait(50);
+        session.pointer(QPoint(20, 40), Qt::NoButton);
+        QTRY_VERIFY_WITH_TIMEOUT(server.seen.contains("motion 10 20"), 5000);
+
+        // Decode frame #2 on the worker thread while holding the GUI event loop
+        // so `remoteSize()` has not switched to 32x24 yet: input produced against
+        // the old GUI `remoteSize()` must still carry the old frame's scale (2000).
+        server.sendVideoFrame(2, 32, 24);
+        QElapsedTimer wait;
+        wait.start();
+        while (session.frame().size() != QSize(32, 24) && wait.elapsed() < 5000)
+            QThread::msleep(1);
+        QCOMPARE(session.frame().size(), QSize(32, 24));
+        QCOMPARE(session.remoteSize(), QSize(64, 48));
+        session.pointer(QPoint(40, 20), Qt::NoButton);
+        QTRY_VERIFY_WITH_TIMEOUT(server.seen.contains("motion 20 10"), 5000);
+        QVERIFY(!server.seen.contains("motion 80 40"));
+
+        // Once the GUI thread processes the publish and updates `remoteSize()`,
+        // pointer mapping switches to 500.
+        QTRY_COMPARE_WITH_TIMEOUT(session.remoteSize(), QSize(32, 24), 5000);
+        session.pointer(QPoint(10, 12), Qt::NoButton);
+        QTRY_VERIFY_WITH_TIMEOUT(server.seen.contains("motion 20 24"), 5000);
+
+        session.close();
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Closed, 5000);
+    }
+
+    void gliffReportsServerErrors() {
+        FakeGliffServer server(false, 1000, "No Hyprland instance");
+        GliffSession session;
+        session.open(vncTarget(server.port));
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), Session::Closed, 5000);
+        QCOMPARE(session.error(), QString("No Hyprland instance"));
+        QVERIFY(!session.authFailed());
     }
 
     void rdpDesktopFitsTheViewport() {

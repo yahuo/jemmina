@@ -1,9 +1,9 @@
 #include "backend.h"
 
-#include <QProcess>
 #include <QStandardPaths>
 
 #include "applehpsession.h"
+#include "gliffsession.h"
 #include "rdpsession.h"
 #include "vncsession.h"
 
@@ -16,6 +16,8 @@ QString configDirectory(const QString &given) {
 Session *makeSession(const QString &protocol) {
     if (protocol == "applehp")
         return new AppleHpSession;
+    if (protocol == "omarchy")
+        return new GliffSession;
     if (protocol == "rdp")
         return new RdpSession;
     if (protocol == "vnc")
@@ -25,12 +27,9 @@ Session *makeSession(const QString &protocol) {
 
 } // namespace
 
-Backend::Backend(const QString &directory, SecretStore *secrets, SessionFactory factory, Launcher launcher, QObject *parent)
+Backend::Backend(const QString &directory, SecretStore *secrets, SessionFactory factory, QObject *parent)
     : QObject(parent), m_connections(configDirectory(directory) + "/connections.json"),
-      m_secrets(secrets ? secrets : new KeyringSecrets(this)), m_factory(factory ? factory : makeSession),
-      m_launcher(launcher ? launcher : [](const QString &program, const QStringList &arguments) {
-          return QProcess::startDetached(program, arguments);
-      }) {
+      m_secrets(secrets ? secrets : new KeyringSecrets(this)), m_factory(factory ? factory : makeSession) {
     connect(m_secrets, &SecretStore::failed, this,
             [this](const QString &message) { setNotice(tr("The keyring could not be used: %1").arg(message)); });
     connect(&m_connections, &ConnectionStore::errorChanged, this, [this] {
@@ -91,13 +90,8 @@ void Backend::removeConnection(const QString &id) {
 }
 
 void Backend::open(const QString &id) {
-    const auto *connection = m_connections.find(id);
-    if (!connection)
+    if (!m_connections.find(id))
         return;
-    if (connection->protocol == "omarchy") {
-        openRemoteOmarchy(*connection);
-        return;
-    }
     drop();
     m_sessionId = id;
     m_skipSavedPassword = false;
@@ -105,31 +99,19 @@ void Backend::open(const QString &id) {
     retry();
 }
 
-// Omarchy's own remote desktop is gliff, which comes as a program and not as
-// a library: the connection opens in its window, beside this one.
-void Backend::openRemoteOmarchy(const ConnectionStore::Connection &connection) {
-    QString host;
-    int port;
-    if (!ConnectionStore::parseAddress(connection.address, &host, &port) || connection.username.startsWith('-'))
-        return;
-    const QString destination = connection.username.isEmpty() ? host : connection.username + "@" + host;
-    if (m_launcher("gliff", {destination}))
-        m_connections.touch(connection.id);
-    else
-        setNotice(tr("Remote Omarchy could not be started. Install it with: omarchy pkg add gliff"));
-}
-
 void Backend::retry() {
-    if (!m_connections.find(m_sessionId))
+    const auto *connection = m_connections.find(m_sessionId);
+    if (!connection)
         return;
     const bool asksAgain = m_skipSavedPassword;
+    const bool usesKeyring = connection->protocol != "omarchy";
     const QString id = m_sessionId;
     drop();
     m_sessionId = id;
     emit sessionChanged();
 
     const int opening = ++m_opening;
-    if (asksAgain) {
+    if (asksAgain || !usesKeyring) {
         start({});
         return;
     }
@@ -144,7 +126,8 @@ void Backend::start(const QString &password) {
     if (!connection)
         return;
     Session::Target target;
-    if (!ConnectionStore::parseAddress(connection->address, &target.host, &target.port))
+    if (!validAddress(connection->protocol, connection->address)
+        || !ConnectionStore::parseAddress(connection->address, &target.host, &target.port))
         return;
     if (target.port == 0)
         target.port = ConnectionStore::defaultPort(connection->protocol);

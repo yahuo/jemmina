@@ -10,7 +10,7 @@ you connect to, in the desktop's own theme, language and corners.
 | A Mac | macOS Screen Sharing in High Performance mode (HEVC), with the bridge and decoder of [remmina-plugin-applehp](https://github.com/yahuo/remmina-plugin-applehp) | In the window |
 | A Windows PC, or any RDP server | FreeRDP 3: the graphics pipeline with H.264, sound, and a desktop that follows the size of the window | In the window |
 | Any VNC server | libvncclient | In the window |
-| Another Omarchy machine | [gliff](https://github.com/omacom/gliff), Omarchy's own remote desktop, over SSH with your keys | In gliff's window |
+| Another Omarchy machine | [gliff](https://github.com/omacom/gliff), Omarchy's own remote desktop, over SSH with your keys | In the window |
 
 Passwords are kept in the desktop's keyring, never in the connections file
 (`~/.config/jemmina/connections.json`). A server that wants a password that
@@ -65,7 +65,7 @@ cmake --install build --prefix ~/.local    # puts it in the app launcher
 
 It needs Qt 6 (base, declarative, svg, wayland, with their private headers),
 FreeRDP 3, libvncserver (for libvncclient, and the tests' VNC server),
-libsecret, FFmpeg, libva, libdrm, wayland-protocols, and Go.
+libsecret, FFmpeg, libva, libdrm, wayland-protocols, Go, and Rust (Cargo).
 
 ## Not built yet
 

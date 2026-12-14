@@ -1,0 +1,15 @@
+[package]
+name = "gliff-bridge"
+version = "0.5.1"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "gliff_bridge"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+bytes = "1"
+minicbor = { version = "2", features = ["derive", "alloc"] }
+tokio = { version = "1", features = ["rt", "macros", "io-util", "net", "process", "sync", "time"] }
