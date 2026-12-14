@@ -1,8 +1,8 @@
 # Maintainer: yahuo <yahuoking@gmail.com>
 pkgname=jemmina
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
-_applehp_commit=65ff0be
+_applehp_commit=5987f1a
 pkgdesc='Remote desktop client for Macs, Windows PCs, Omarchy machines and VNC servers'
 arch=('x86_64')
 url='https://github.com/yahuo/jemmina'
@@ -29,8 +29,8 @@ source=(
   "$pkgname-$pkgver.tar.gz::https://github.com/yahuo/jemmina/archive/refs/tags/v$pkgver.tar.gz"
   "remmina-plugin-applehp-$_applehp_commit.tar.gz::https://github.com/yahuo/remmina-plugin-applehp/archive/$_applehp_commit.tar.gz"
 )
-sha256sums=('aacd6d98097f9af809ff87b4eb5b681d42b6501bd6e34cd6483af8c85d12da06'
-            'eb22f636d1f533cf9eaa0da71ea949ecc9198c1ddd8b8619cd544d06694af2fd')
+sha256sums=('7f85fe95df90b44b6ccef1f0ff4dba51831ec346237feb995878d2994d477522'
+            '504c5fb53888610920f1519510319949791194ec9907babf7a6116921de5baed')
 
 prepare() {
   # GitHub names the directory after the full commit.
