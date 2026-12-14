@@ -75,5 +75,7 @@ private:
     // Shared by run()'s thread and the clipboard channel's.
     QMutex m_clipboardMutex;
     bool m_clipboardReady = false;
+    // A request for the server's text is out and nothing was copied here since.
+    bool m_clipboardFetching = false;
     QString m_clipboardText;
 };
