@@ -9,7 +9,9 @@ import QtQuick.Layouts
 Card {
     id: dialog
 
-    readonly property var question: backend.question
+    property QtObject controller: null
+
+    readonly property var question: controller ? controller.question : ({})
     readonly property string kind: question.kind || ""
     // What the card shows, kept while it fades out after the answer.
     property string shown: ""
@@ -17,10 +19,12 @@ Card {
     readonly property color faded: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.6)
 
     function submit() {
+        if (!controller)
+            return
         if (shown === "credentials")
-            backend.answerCredentials(usernameField.text, passwordField.text, rememberBox.checked)
+            controller.answerCredentials(usernameField.text, passwordField.text, rememberBox.checked)
         else
-            backend.answerCertificate(true)
+            controller.answerCertificate(true)
     }
 
     onKindChanged: {
@@ -42,11 +46,11 @@ Card {
         else
             passwordField.forceActiveFocus()
     }
-    onDismissed: backend.cancelQuestion()
+    onDismissed: if (controller) controller.cancelQuestion()
 
     title: shown === "certificate"
         ? (question.changed ? qsTr("The certificate has changed") : qsTr("Unknown certificate"))
-        : qsTr("Sign in to %1").arg(backend.sessionTitle)
+        : qsTr("Sign in to %1").arg(controller ? controller.sessionTitle : "")
 
     // Who is signing in.
     Field {
@@ -106,7 +110,7 @@ Card {
         Item { Layout.fillWidth: true }
         CardButton {
             text: qsTr("Cancel")
-            onClicked: backend.cancelQuestion()
+            onClicked: if (dialog.controller) dialog.controller.cancelQuestion()
         }
         CardButton {
             id: trustButton

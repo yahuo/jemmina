@@ -5,6 +5,10 @@ you connect to, in the desktop's own theme, language and corners.
 
 ![The list of connections](.github/assets/screenshot.png)
 
+Each connection opens in its own Jemmina window. Open another connection
+from the list to work on both at once. Opening the same connection again
+activates its window. Closing the list leaves the remote desktops running.
+
 | Connects to | Through | Shown |
 | --- | --- | --- |
 | A Mac | macOS Screen Sharing in High Performance mode (HEVC), with the bridge and decoder of [remmina-plugin-applehp](https://github.com/yahuo/remmina-plugin-applehp) | In the window |
@@ -69,7 +73,7 @@ libsecret, FFmpeg, libva, libdrm, wayland-protocols, Go, and Rust (Cargo).
 
 ## Not built yet
 
-- A shared clipboard, for RDP, VNC and the Mac.
+- A shared clipboard for remote desktops.
 - The remote pointer's shape (a text cursor, a resize arrow): the local
   arrow is shown over every desktop.
 - Drawing the Mac's video straight from the GPU. The plugin's VA-API decoder
