@@ -1855,6 +1855,8 @@ private slots:
         QVERIFY(error);
         QTRY_VERIFY(error->isVisible());
         QCOMPARE(error->property("text").toString(), QString("No route to host"));
+        // The reason can come from the far side, so it is never read as markup.
+        QCOMPARE(error->property("textFormat").toInt(), 0); // Text.PlainText
         QCOMPARE(item(sessionWin->contentItem(), "sessionStatus")->property("text").toString(),
                  QString("Could not connect to studio.local"));
         QTest::keyClick(sessionWin, Qt::Key_R);

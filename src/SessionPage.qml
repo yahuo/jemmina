@@ -82,6 +82,7 @@ Item {
                 visible: page.failed
                 horizontalAlignment: Text.AlignHCenter
                 text: page.failed ? page.session.error : ""
+                textFormat: Text.PlainText
                 color: theme.colors.red
                 wrapMode: Text.Wrap
             }
