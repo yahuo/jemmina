@@ -81,6 +81,7 @@ protected:
         bool down = false;
         QSize viewport;
         qreal scale = 1;
+        quint64 frameTag = 0;
     };
 
     // The session's thread: connect, serve until stopping() or the server
@@ -100,8 +101,9 @@ protected:
     // that byte as its alpha, the desktop would let the window behind show.
     static QImage opaqueCopy(const uchar *pixels, int width, int height, qsizetype stride);
 
-    // These are for run(), on the session's thread.
-    void publish(const QImage &frame);
+    // These are for run(), on the session's thread. `tag` is applied on the GUI
+    // thread together with `remoteSize`, and carried back on pointer/wheel inputs.
+    void publish(const QImage &frame, quint64 tag = 0);
     void connected();
     void fail(const QString &error, bool authFailed = false);
     // Block until the window answers; false when it declined or the session
@@ -123,6 +125,7 @@ private:
     QString m_error;
     bool m_authFailed = false;
     QSize m_remoteSize;
+    quint64 m_frameTag = 0;
     std::atomic<bool> m_stopping{false};
 
     mutable QMutex m_frameMutex;
