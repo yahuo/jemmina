@@ -55,6 +55,17 @@ directly.
 The same three are in a bar that shows while the pointer rests on the top
 edge of the window, where a click does what the key would.
 
+## Install on Arch Linux
+
+`packaging/PKGBUILD` builds the latest release into a package pacman manages;
+`makepkg -s` installs what the build needs, Go and Rust among them:
+
+```
+git clone https://github.com/yahuo/jemmina
+cd jemmina/packaging
+makepkg -si
+```
+
 ## Build
 
 Jemmina builds the Go bridge and the decoder of remmina-plugin-applehp from a
