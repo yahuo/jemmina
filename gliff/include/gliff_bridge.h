@@ -63,11 +63,19 @@ typedef void (*gliff_video_frame_cb)(
     int32_t aux_len
 );
 
+/* `len` bytes of UTF-8 text the remote clipboard now holds (not NUL-terminated). */
+typedef void (*gliff_clipboard_text_cb)(
+    void *userdata,
+    const char *text,
+    int32_t len
+);
+
 typedef struct GliffCallbacks {
     void *userdata;
     gliff_state_cb on_state;
     gliff_stream_config_cb on_stream_config;
     gliff_video_frame_cb on_video_frame;
+    gliff_clipboard_text_cb on_clipboard_text;
 } GliffCallbacks;
 
 /*
@@ -117,6 +125,8 @@ void gliff_send_pointer_axis(
 );
 void gliff_send_resize(uint64_t handle, uint32_t width, uint32_t height, float scale);
 void gliff_request_keyframe(uint64_t handle);
+/* Offer `len` bytes of UTF-8 `text` as the local clipboard; empty text withdraws the offer. */
+void gliff_send_clipboard_text(uint64_t handle, const char *text, int32_t len);
 
 #ifdef __cplusplus
 }

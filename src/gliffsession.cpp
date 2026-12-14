@@ -585,8 +585,11 @@ void GliffSession::send(quint64 handle, const Input &input) {
     case Input::Viewport:
         maybeSendResize(handle, input.viewport, input.scale);
         break;
-    case Input::Clipboard:
+    case Input::Clipboard: {
+        const QByteArray text = input.text.toUtf8();
+        gliff_send_clipboard_text(handle, text.constData(), text.size());
         break;
+    }
     }
 }
 
@@ -611,6 +614,9 @@ void GliffSession::run() {
     callbacks.on_video_frame = [](void *userdata, uint64_t frameId, int32_t keyframe, const uint8_t *mainData,
                                   int32_t mainLen, const uint8_t *auxData, int32_t auxLen) {
         sessionOf(userdata)->videoFrame(frameId, keyframe != 0, mainData, mainLen, auxData, auxLen);
+    };
+    callbacks.on_clipboard_text = [](void *userdata, const char *text, int32_t len) {
+        sessionOf(userdata)->remoteClipboard(QString::fromUtf8(text, len));
     };
 
     char problem[256] = {0};
