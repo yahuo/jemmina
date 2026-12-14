@@ -110,9 +110,14 @@ ApplicationWindow {
 
             // The saved connections.
             Item {
+                // A column in the middle: a wide or full-screen window keeps
+                // the name and the date of a row within one glance.
                 ColumnLayout {
-                    anchors.fill: parent
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.horizontalCenter: parent.horizontalCenter
                     anchors.margins: 24
+                    width: Math.min(parent.width - 48, 880)
                     spacing: 16
 
                     RowLayout {
