@@ -224,9 +224,11 @@ void AppleHpSession::send(quint64 handle, const Input &input) {
         }
         break;
     }
-    case Input::Clipboard:
-        // The bridge has no clipboard to hand text to.
+    case Input::Clipboard: {
+        const QByteArray text = input.text.toUtf8();
+        applehp_send_clipboard_text(handle, text.constData(), text.size());
         break;
+    }
     }
 }
 
@@ -256,6 +258,9 @@ void AppleHpSession::run() {
     };
     callbacks.on_media_stopped = [](void *userdata, int32_t errorCode, const char *message) {
         sessionOf(userdata)->mediaStopped(errorCode, message);
+    };
+    callbacks.on_clipboard_text = [](void *userdata, const char *text, int32_t len) {
+        sessionOf(userdata)->remoteClipboard(QString::fromUtf8(text, len));
     };
 
     m_display = displayFor(target().viewport, target().scale, m_largestScreenSide);
