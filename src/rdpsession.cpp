@@ -210,18 +210,31 @@ bool RdpSession::channelConnected(const char *name, void *channel) {
                 CLIPRDR_FORMAT_DATA_REQUEST request = {};
                 request.common.msgType = CB_FORMAT_DATA_REQUEST;
                 request.requestedFormatId = CF_UNICODETEXT;
+                auto *session = static_cast<RdpSession *>(clipboard->custom);
+                {
+                    QMutexLocker lock(&session->m_clipboardMutex);
+                    session->m_clipboardFetching = true;
+                }
                 return clipboard->ClientFormatDataRequest(clipboard, &request);
             }
             return CHANNEL_RC_OK;
         };
         m_clipboard->ServerFormatDataResponse = [](CliprdrClientContext *clipboard,
                                                    const CLIPRDR_FORMAT_DATA_RESPONSE *response) -> UINT {
+            auto *session = static_cast<RdpSession *>(clipboard->custom);
+            {
+                // Text copied here since the request outdates the answer.
+                QMutexLocker lock(&session->m_clipboardMutex);
+                if (!session->m_clipboardFetching)
+                    return CHANNEL_RC_OK;
+                session->m_clipboardFetching = false;
+            }
             if (response->common.msgFlags & CB_RESPONSE_FAIL || !response->requestedFormatData)
                 return CHANNEL_RC_OK;
             const QString text = clipboardFromRdp(QByteArray(reinterpret_cast<const char *>(response->requestedFormatData),
                                                              qsizetype(response->common.dataLen)));
             if (!text.isEmpty())
-                static_cast<RdpSession *>(clipboard->custom)->remoteClipboard(text);
+                session->remoteClipboard(text);
             return CHANNEL_RC_OK;
         };
         m_clipboard->ServerFormatDataRequest = [](CliprdrClientContext *clipboard,
@@ -388,6 +401,7 @@ void RdpSession::send(rdpContext *context, const Input &input) {
     case Input::Clipboard: {
         QMutexLocker lock(&m_clipboardMutex);
         m_clipboardText = input.text;
+        m_clipboardFetching = false;
         // Before the channel is ready, the offer goes with its greeting.
         if (m_clipboard && m_clipboardReady)
             offerClipboard(m_clipboard);
