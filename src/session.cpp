@@ -129,7 +129,6 @@ void Session::setViewport(const QSize &pixels, qreal scale) {
 }
 
 void Session::setClipboardText(const QString &text) {
-    ++m_localCopies;
     Input input;
     input.type = Input::Clipboard;
     input.text = text;
@@ -174,9 +173,9 @@ void Session::connected() {
     }, Qt::QueuedConnection);
 }
 
-void Session::remoteClipboard(const QString &text, quint64 copies) {
-    QMetaObject::invokeMethod(this, [this, text, copies] {
-        if (m_state == Connected && copies == localCopies())
+void Session::remoteClipboard(const QString &text) {
+    QMetaObject::invokeMethod(this, [this, text] {
+        if (m_state == Connected)
             emit remoteClipboardChanged(text);
     }, Qt::QueuedConnection);
 }

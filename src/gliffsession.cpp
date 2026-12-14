@@ -616,8 +616,7 @@ void GliffSession::run() {
         sessionOf(userdata)->videoFrame(frameId, keyframe != 0, mainData, mainLen, auxData, auxLen);
     };
     callbacks.on_clipboard_text = [](void *userdata, const char *text, int32_t len) {
-        GliffSession *session = sessionOf(userdata);
-        session->remoteClipboard(QString::fromUtf8(text, len), session->localCopies());
+        sessionOf(userdata)->remoteClipboard(QString::fromUtf8(text, len));
     };
 
     char problem[256] = {0};

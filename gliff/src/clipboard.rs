@@ -76,10 +76,6 @@ impl Clipboard {
     pub fn offer_local(&mut self, text: String, send: &mut impl FnMut(ClientMsg, Bytes)) {
         self.local_serial = self.local_serial.wrapping_add(1);
         self.local_text = Bytes::from(text.into_bytes());
-        // A server copy still arriving is older than this one.
-        if let Some(old) = self.fetch.take() {
-            send(ClientMsg::ClipboardAbort { id: old.id }, Bytes::new());
-        }
         let mime_types = if self.local_text.is_empty() {
             Vec::new()
         } else {
@@ -308,17 +304,6 @@ mod tests {
         assert_eq!(text, None);
         assert_eq!(sent[0].0, ClientMsg::ClipboardAbort { id: 3 });
         let (text, _) = run(|s| c.on_data(3, 0, true, b"late", &mut |m, p| s(m, p)));
-        assert_eq!(text, None);
-    }
-
-    #[test]
-    fn a_local_copy_ends_an_older_fetch() {
-        let mut c = Clipboard::default();
-        run(|s| c.on_server_offer(1, &["text/plain".into()], &mut |m, p| s(m, p)));
-        let (_, sent) = run(|s| c.offer_local("new".into(), &mut |m, p| s(m, p)));
-        assert_eq!(sent[0].0, ClientMsg::ClipboardAbort { id: 1 });
-        assert!(matches!(&sent[1].0, ClientMsg::ClipboardOffer { serial: 1, .. }));
-        let (text, _) = run(|s| c.on_data(1, 0, true, b"old", &mut |m, p| s(m, p)));
         assert_eq!(text, None);
     }
 

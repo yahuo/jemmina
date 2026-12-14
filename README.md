@@ -76,6 +76,9 @@ libsecret, FFmpeg, libva, libdrm, wayland-protocols, Go, and Rust (Cargo).
 - A shared clipboard with a Mac: the plugin's bridge turns the Mac's
   clipboard off and has no way to hand text in or out.
 - Images and files on the shared clipboard; only text is shared.
+- Ordering copies made on both sides at nearly the same moment: text copied
+  here while the remote's copy is still on its way can be replaced by the
+  remote's. Copying again puts it back.
 - The remote pointer's shape (a text cursor, a resize arrow): the local
   arrow is shown over every desktop.
 - Drawing the Mac's video straight from the GPU. The plugin's VA-API decoder
