@@ -11,7 +11,7 @@ activates its window. Closing the list leaves the remote desktops running.
 
 | Connects to | Through | Shown | Copied text |
 | --- | --- | --- | --- |
-| A Mac | macOS Screen Sharing in High Performance mode (HEVC), with the bridge and decoder of [remmina-plugin-applehp](https://github.com/yahuo/remmina-plugin-applehp) | In the window | Not shared |
+| A Mac | macOS Screen Sharing in High Performance mode (HEVC), with the bridge and decoder of [remmina-plugin-applehp](https://github.com/yahuo/remmina-plugin-applehp) | In the window | Both ways |
 | A Windows PC, or any RDP server | FreeRDP 3: the graphics pipeline with H.264, sound, and a desktop that follows the size of the window | In the window | Both ways |
 | Any VNC server | libvncclient | In the window | Both ways; only what Latin-1 can spell when the server lacks the extended clipboard |
 | Another Omarchy machine | [gliff](https://github.com/omacom/gliff), Omarchy's own remote desktop, over SSH with your keys | In the window | Both ways |
@@ -84,8 +84,6 @@ libsecret, FFmpeg, libva, libdrm, wayland-protocols, Go, and Rust (Cargo).
 
 ## Not built yet
 
-- A shared clipboard with a Mac: the plugin's bridge turns the Mac's
-  clipboard off and has no way to hand text in or out.
 - Images and files on the shared clipboard; only text is shared.
 - Ordering copies made on both sides at nearly the same moment: text copied
   here while the remote's copy is still on its way can be replaced by the
