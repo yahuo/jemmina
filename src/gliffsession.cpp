@@ -21,6 +21,7 @@ extern "C" {
 }
 
 #include "gliff_bridge.h"
+#include "log.h"
 
 namespace {
 
@@ -409,6 +410,8 @@ void GliffSession::wake() {
 }
 
 void GliffSession::stateChanged(int state, int errorCode, const char *message) {
+    qCInfo(lcSession).noquote() << target().logTag << "gliff state" << state << "error" << errorCode << "message"
+                                << QString::fromUtf8(message);
     QMutexLocker lock(&m_mutex);
     if (state == GLIFF_STATE_CONNECTED) {
         m_wasConnected = true;
@@ -428,6 +431,9 @@ void GliffSession::stateChanged(int state, int errorCode, const char *message) {
 void GliffSession::streamConfig(int codec, int chroma, quint32 width, quint32 height, quint32 scaleMilli,
                                 quint32 viewWidth, quint32 viewHeight, const uchar *extradata, int extradataLen,
                                 const uchar *auxExtradata, int auxExtradataLen) {
+    qCInfo(lcSession).noquote() << target().logTag << "gliff stream, codec" << codec << "chroma" << chroma << "size"
+                                << width << "x" << height << "scale" << scaleMilli << "/1000 view" << viewWidth << "x"
+                                << viewHeight;
     if (codec != GLIFF_CODEC_H264)
         return;
     const quint32 effectiveScale = scaleMilli > 0 ? scaleMilli : 1000;
@@ -478,7 +484,12 @@ void GliffSession::videoFrame(quint64, bool keyframe, const uchar *mainData, int
         publish(image, m_pendingScaleMilli);
     } else if (res == DecodeResult::Error) {
         m_waitingForKey = true;
-        if (++m_errorsInARow <= 5) {
+        if (++m_errorsInARow > 5) {
+            if (m_errorsInARow == 6)
+                qCWarning(lcSession).noquote() << target().logTag << "gliff decode errors go on, no more keyframes asked for";
+        } else {
+            qCWarning(lcSession).noquote() << target().logTag << "gliff decode error" << m_errorsInARow
+                                           << "in a row, asking for a keyframe";
             QMutexLocker lock(&m_mutex);
             if (m_handle)
                 gliff_request_keyframe(m_handle);
@@ -513,6 +524,8 @@ void GliffSession::maybeSendResize(quint64 handle, const QSize &pixels, qreal sc
         && std::abs(want.scale - float(scaleMilli) / 1000.0f) < 0.01f)
         return;
     m_sentResize = want;
+    qCInfo(lcSession).noquote() << target().logTag << "gliff resize" << want.width << "x" << want.height << "scale"
+                                << want.scale;
     gliff_send_resize(handle, want.width, want.height, want.scale);
 }
 

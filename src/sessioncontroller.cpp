@@ -2,6 +2,8 @@
 
 #include <QPointer>
 
+#include "log.h"
+
 SessionController::SessionController(const QString &id, ConnectionStore *connections, SecretStore *secrets,
                                      SessionFactory factory, QObject *sessionParent, QObject *parent)
     : QObject(parent), m_connections(connections), m_secrets(secrets), m_factory(std::move(factory)),
@@ -14,7 +16,7 @@ SessionController::SessionController(const QString &id, ConnectionStore *connect
     m_viewportSettled.setInterval(300);
     connect(&m_viewportSettled, &QTimer::timeout, this, [this] {
         if (m_session)
-            m_session->setViewport(m_viewport, m_scale);
+            sendViewport();
     });
 }
 
@@ -64,13 +66,13 @@ void SessionController::retry() {
 void SessionController::start(const QString &password) {
     const auto *connection = m_connections->find(m_sessionId);
     if (!connection || connection->loginRevision != m_loginRevision) {
-        closeSession();
+        closeSession("the connection was removed or its sign-in changed");
         return;
     }
     Session::Target target;
     if (!ConnectionStore::parseAddress(connection->address, &target.host, &target.port)
         || (m_protocol == "omarchy" && target.port != 0)) {
-        closeSession();
+        closeSession("the address is not valid");
         return;
     }
     if (target.port == 0)
@@ -80,11 +82,12 @@ void SessionController::start(const QString &password) {
     target.password = password;
     target.viewport = m_viewport;
     target.scale = m_scale;
+    target.logTag = sessionLogTag(m_sessionId, m_protocol);
 
     m_session = m_factory(connection->protocol);
     if (!m_session) {
         emit noticeRequested(tr("Jemmina does not know the protocol of this connection."));
-        closeSession();
+        closeSession("the protocol is unknown");
         return;
     }
     m_session->setParent(m_sessionParent ? m_sessionParent : this);
@@ -114,13 +117,13 @@ void SessionController::sessionStateChanged() {
             m_connections->touch(m_sessionId);
         }
         // The window may have settled on its size while this was connecting.
-        m_session->setViewport(m_viewport, m_scale);
+        sendViewport();
     } else if (m_session->state() == Session::Closed) {
         setQuestion({});
         m_skipSavedPassword = m_session->authFailed();
         // An ended session closes its window; a failed one stays, to say why.
         if (m_session->error().isEmpty())
-            closeSession();
+            closeSession("the session ended without an error");
     }
 }
 
@@ -135,9 +138,16 @@ void SessionController::snapshotConnection() {
     m_loginRevision = connection->loginRevision;
 }
 
-void SessionController::closeSession() {
+void SessionController::sendViewport() {
+    qCInfo(lcSession).noquote() << sessionLogTag(m_sessionId, m_protocol) << "viewport" << m_viewport << "scale" << m_scale;
+    m_session->setViewport(m_viewport, m_scale);
+}
+
+void SessionController::closeSession(const QString &reason) {
     if (m_sessionId.isEmpty() && !m_session)
         return;
+    qCInfo(lcSession).noquote() << sessionLogTag(m_sessionId, m_protocol) << "closing the window:"
+                                << (reason.isEmpty() ? QStringLiteral("no reason given") : reason);
     drop();
     emit sessionChanged();
     emit closed();

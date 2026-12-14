@@ -73,7 +73,7 @@ ApplicationWindow {
         finishing = true
         finished()
         if (controller)
-            controller.closeSession()
+            controller.closeSession("the window was closed")
         sessionWin.destroy()
     }
 
@@ -87,7 +87,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         enabled: !sessionWin.connected && !sessionWin.dialogOpen
-        onActivated: if (sessionWin.controller) sessionWin.controller.closeSession()
+        onActivated: if (sessionWin.controller) sessionWin.controller.closeSession("Esc before the desktop was up")
     }
     Shortcut {
         sequence: "R"

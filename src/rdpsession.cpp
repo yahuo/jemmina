@@ -16,6 +16,8 @@
 #include <winpr/synch.h>
 #include <winpr/wlog.h>
 
+#include "log.h"
+
 namespace {
 
 // FreeRDP's client context with the session that owns it behind it.
@@ -154,8 +156,10 @@ bool RdpSession::paint(rdpContext *context) {
 
 bool RdpSession::resizeDesktop(rdpContext *context) {
     rdpSettings *settings = context->settings;
-    return gdi_resize(context->gdi, freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
-                      freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
+    const UINT32 width = freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
+    const UINT32 height = freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
+    qCInfo(lcSession).noquote() << target().logTag << "rdp desktop resized to" << width << "x" << height;
+    return gdi_resize(context->gdi, width, height);
 }
 
 bool RdpSession::channelConnected(const char *name, void *channel) {
@@ -174,6 +178,7 @@ bool RdpSession::channelConnected(const char *name, void *channel) {
 bool RdpSession::channelDisconnected(const char *name) {
     if (strcmp(name, DISP_DVC_CHANNEL_NAME) != 0)
         return false;
+    qCInfo(lcSession).noquote() << target().logTag << "rdp display control channel closed";
     m_display = nullptr;
     m_displayReady = false;
     m_maxArea = 0;
@@ -184,6 +189,7 @@ bool RdpSession::channelDisconnected(const char *name) {
 
 void RdpSession::displayControlReady(quint32 maxAreaFactorA, quint32 maxAreaFactorB) {
     m_maxArea = quint64(maxAreaFactorA) * quint64(maxAreaFactorB);
+    qCInfo(lcSession).noquote() << target().logTag << "rdp display control ready, max area" << m_maxArea;
     m_displayReady = true;
     wake();
 }
@@ -207,7 +213,9 @@ void RdpSession::applyViewport(rdpContext *context) {
     layout.Orientation = ORIENTATION_LANDSCAPE;
     layout.DesktopScaleFactor = scale;
     layout.DeviceScaleFactor = deviceScale(m_wantedScale);
-    if (m_display->SendMonitorLayout(m_display, 1, &layout) == CHANNEL_RC_OK) {
+    const UINT result = m_display->SendMonitorLayout(m_display, 1, &layout);
+    qCInfo(lcSession).noquote() << target().logTag << "rdp monitor layout" << size << "scale" << scale << "result" << result;
+    if (result == CHANNEL_RC_OK) {
         m_sent = size;
         m_sentScale = scale;
     }
@@ -368,6 +376,13 @@ void RdpSession::run() {
                     fail(tr("The connection was lost."));
                 break;
             }
+        }
+        if (!stopping()) {
+            const UINT32 code = freerdp_get_last_error(context);
+            const UINT32 info = freerdp_error_info(instance);
+            qCInfo(lcSession).noquote() << target().logTag << "rdp disconnected, last error"
+                                        << freerdp_get_last_error_string(code) << "server error info"
+                                        << freerdp_get_error_info_string(info);
         }
         freerdp_disconnect(instance);
     } else if (!stopping() && !m_declined) {

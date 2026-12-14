@@ -100,7 +100,7 @@ Item {
         if (key === Qt.Key_F)
             page.fullScreenToggled()
         else if (key === Qt.Key_D && page.controller)
-            page.controller.closeSession()
+            page.controller.closeSession("disconnect, by its key or in the bar")
         else if (key === Qt.Key_Delete && page.controller && page.controller.sessionProtocol !== "applehp")
             view.sendCtrlAltDelete()
     }

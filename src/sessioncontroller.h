@@ -39,7 +39,8 @@ public:
     void requestActivate();
 
     Q_INVOKABLE void retry();
-    Q_INVOKABLE void closeSession();
+    // `reason` says, in the log, what closed it.
+    Q_INVOKABLE void closeSession(const QString &reason = QString());
     Q_INVOKABLE void answerCredentials(const QString &username, const QString &password, bool remember);
     Q_INVOKABLE void answerCertificate(bool accept);
     Q_INVOKABLE void cancelQuestion();
@@ -56,6 +57,7 @@ signals:
 private:
     void start(const QString &password);
     void sessionStateChanged();
+    void sendViewport();
     void snapshotConnection();
     void drop();
     void setQuestion(const QVariantMap &question);

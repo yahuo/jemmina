@@ -9,6 +9,8 @@
 
 #include <rfb/rfbclient.h>
 
+#include "log.h"
+
 namespace {
 
 // rfbClientSetClientData() keys its data by an address.
@@ -55,6 +57,7 @@ void VncSession::wake() {
 bool VncSession::allocate(rfbClient *client) {
     // 32 bits a pixel in the byte order QImage::Format_RGB32 has, so a frame
     // is handed on without converting it.
+    qCInfo(lcSession).noquote() << target().logTag << "vnc framebuffer" << client->width << "x" << client->height;
     m_buffer = QImage(client->width, client->height, QImage::Format_RGB32);
     if (m_buffer.isNull())
         return false;
@@ -192,6 +195,7 @@ void VncSession::run() {
                 continue;
         }
         if (!HandleRFBServerMessage(client)) {
+            qCInfo(lcSession).noquote() << target().logTag << "vnc connection lost, libvncclient said:" << lastLog;
             fail(tr("The connection was lost."));
             break;
         }

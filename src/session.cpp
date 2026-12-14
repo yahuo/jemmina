@@ -2,6 +2,8 @@
 
 #include <QThread>
 
+#include "log.h"
+
 Session::Session(QObject *parent) : QObject(parent) {}
 
 Session::~Session() {
@@ -26,6 +28,7 @@ void Session::open(const Target &target) {
     if (m_thread)
         return;
     m_target = target;
+    qCInfo(lcSession).noquote() << target.logTag << "opening, viewport" << target.viewport << "scale" << target.scale;
     m_thread = QThread::create([this] { run(); });
     connect(m_thread, &QThread::finished, this, &Session::finished);
     m_thread->start();
@@ -34,6 +37,7 @@ void Session::open(const Target &target) {
 void Session::close() {
     if (m_stopping.exchange(true))
         return;
+    qCInfo(lcSession).noquote() << m_target.logTag << "closing on request";
     {
         QMutexLocker lock(&m_questionMutex);
         m_questionAnswered.wakeAll();
@@ -49,6 +53,12 @@ void Session::finished() {
         m_error = m_failure;
         m_authFailed = m_failureIsAuth;
     }
+    if (stopping())
+        qCInfo(lcSession).noquote() << m_target.logTag << "ended on request";
+    else if (m_error.isEmpty())
+        qCInfo(lcSession).noquote() << m_target.logTag << "ended by the remote side without an error";
+    else
+        qCInfo(lcSession).noquote() << m_target.logTag << "ended with an error:" << m_error;
     m_state = Closed;
     emit stateChanged();
 }
@@ -148,6 +158,7 @@ void Session::connected() {
     QMetaObject::invokeMethod(this, [this] {
         if (m_state != Connecting)
             return;
+        qCInfo(lcSession).noquote() << m_target.logTag << "connected";
         m_state = Connected;
         emit stateChanged();
     }, Qt::QueuedConnection);
@@ -160,6 +171,7 @@ void Session::fail(const QString &error, bool authFailed) {
         return;
     m_failure = error;
     m_failureIsAuth = authFailed;
+    qCInfo(lcSession).noquote() << m_target.logTag << (authFailed ? "failed, sign-in refused:" : "failed:") << error;
 }
 
 bool Session::askCredentials(bool needsUsername, QString *username, QString *password) {
