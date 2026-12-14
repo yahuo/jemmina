@@ -129,6 +129,7 @@ void Session::setViewport(const QSize &pixels, qreal scale) {
 }
 
 void Session::setClipboardText(const QString &text) {
+    ++m_localCopies;
     Input input;
     input.type = Input::Clipboard;
     input.text = text;

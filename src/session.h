@@ -100,6 +100,8 @@ protected:
 
     const Target &target() const { return m_target; }
     bool stopping() const { return m_stopping.load(); }
+    // How many times text was copied here, counted as setClipboardText() is called.
+    quint64 localCopies() const { return m_localCopies.load(); }
     QList<Input> takeInputs();
 
     // A frame from 32-bit pixels in QImage::Format_RGB32's byte order whose
@@ -135,6 +137,7 @@ private:
     QSize m_remoteSize;
     quint64 m_frameTag = 0;
     std::atomic<bool> m_stopping{false};
+    std::atomic<quint64> m_localCopies{0};
 
     mutable QMutex m_frameMutex;
     QImage m_frame;
