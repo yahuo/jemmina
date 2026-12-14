@@ -197,11 +197,14 @@ void VncSession::run() {
         session->publish(opaqueCopy(buffer.constBits(), buffer.width(), buffer.height(), buffer.bytesPerLine()));
     };
     client->GotXCutText = [](rfbClient *c, const char *text, int length) {
-        sessionOf(c)->remoteClipboard(QString::fromLatin1(text, length));
+        VncSession *session = sessionOf(c);
+        session->remoteClipboard(QString::fromLatin1(text, length), session->localCopies());
     };
     // Setting this has libvncclient ask for the extended clipboard.
     client->GotXCutTextUTF8 = [](rfbClient *c, const char *text, int length) {
-        sessionOf(c)->remoteClipboard(QString::fromUtf8(text, qstrnlen(text, uint(length))).replace("\r\n", "\n"));
+        VncSession *session = sessionOf(c);
+        session->remoteClipboard(QString::fromUtf8(text, qstrnlen(text, uint(length))).replace("\r\n", "\n"),
+                                 session->localCopies());
     };
 
     lastLog.clear();

@@ -585,17 +585,8 @@ where
             }
             cmd = cmd_rx.recv(), if input_open => {
                 match cmd {
-                    Some(Command::Msg(msg)) => {
-                        if out_tx.send((msg, Bytes::new())).is_err() {
-                            input_open = false;
-                        }
-                    }
-                    Some(Command::ClipboardText(text)) => {
-                        clipboard.offer_local(text, &mut sender(&out_tx));
-                    }
-                    None => {
-                        input_open = false;
-                    }
+                    Some(cmd) => input_open = run_command(cmd, &mut clipboard, &out_tx),
+                    None => input_open = false,
                 }
             }
             written = &mut writer_task => {
@@ -720,6 +711,14 @@ where
                                 Err(e) => return Err(SessionError::new(-1, e.to_string())),
                             },
                         };
+                        // Text copied here while this was on its way ends
+                        // the fetch first.
+                        while input_open {
+                            match cmd_rx.try_recv() {
+                                Ok(cmd) => input_open = run_command(cmd, &mut clipboard, &out_tx),
+                                Err(_) => break,
+                            }
+                        }
                         if let Some(text) =
                             clipboard.on_data(id, offset, done, &payload, &mut sender(&out_tx))
                         {
@@ -733,6 +732,21 @@ where
                     ServerMsg::HelloAck { .. } | ServerMsg::Pong { .. } => {}
                 }
             }
+        }
+    }
+}
+
+// False once the writer is gone.
+fn run_command(
+    cmd: Command,
+    clipboard: &mut Clipboard,
+    out_tx: &mpsc::UnboundedSender<(ClientMsg, Bytes)>,
+) -> bool {
+    match cmd {
+        Command::Msg(msg) => out_tx.send((msg, Bytes::new())).is_ok(),
+        Command::ClipboardText(text) => {
+            clipboard.offer_local(text, &mut sender(out_tx));
+            true
         }
     }
 }

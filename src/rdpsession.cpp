@@ -223,20 +223,20 @@ bool RdpSession::channelConnected(const char *name, void *channel) {
         m_clipboard->ServerFormatDataResponse = [](CliprdrClientContext *clipboard,
                                                    const CLIPRDR_FORMAT_DATA_RESPONSE *response) -> UINT {
             auto *session = static_cast<RdpSession *>(clipboard->custom);
+            quint64 asked;
             {
-                // Answers come in the order asked; text copied here since
-                // the request outdates its answer.
+                // Answers come in the order asked.
                 QMutexLocker lock(&session->m_clipboardMutex);
-                if (session->m_clipboardFetches.isEmpty()
-                    || session->m_clipboardFetches.takeFirst() != session->localCopies())
+                if (session->m_clipboardFetches.isEmpty())
                     return CHANNEL_RC_OK;
+                asked = session->m_clipboardFetches.takeFirst();
             }
             if (response->common.msgFlags & CB_RESPONSE_FAIL || !response->requestedFormatData)
                 return CHANNEL_RC_OK;
             const QString text = clipboardFromRdp(QByteArray(reinterpret_cast<const char *>(response->requestedFormatData),
                                                              qsizetype(response->common.dataLen)));
             if (!text.isEmpty())
-                session->remoteClipboard(text);
+                session->remoteClipboard(text, asked);
             return CHANNEL_RC_OK;
         };
         m_clipboard->ServerFormatDataRequest = [](CliprdrClientContext *clipboard,
