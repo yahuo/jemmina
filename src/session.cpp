@@ -174,9 +174,9 @@ void Session::connected() {
     }, Qt::QueuedConnection);
 }
 
-void Session::remoteClipboard(const QString &text) {
-    QMetaObject::invokeMethod(this, [this, text] {
-        if (m_state == Connected)
+void Session::remoteClipboard(const QString &text, quint64 copies) {
+    QMetaObject::invokeMethod(this, [this, text, copies] {
+        if (m_state == Connected && copies == localCopies())
             emit remoteClipboardChanged(text);
     }, Qt::QueuedConnection);
 }

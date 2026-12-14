@@ -114,7 +114,9 @@ protected:
     // thread together with `remoteSize`, and carried back on pointer/wheel inputs.
     void publish(const QImage &frame, quint64 tag = 0);
     void connected();
-    void remoteClipboard(const QString &text);
+    // `copies` is localCopies() when the text was asked for: text copied
+    // here since then outdates it.
+    void remoteClipboard(const QString &text, quint64 copies);
     void fail(const QString &error, bool authFailed = false);
     // Block until the window answers; false when it declined or the session
     // is stopping.

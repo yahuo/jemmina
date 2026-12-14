@@ -218,7 +218,7 @@ public:
 
     Target opened() const { return target(); }
     // Something copied on the remote desktop.
-    void copyOnRemote(const QString &text) { remoteClipboard(text); }
+    void copyOnRemote(const QString &text) { remoteClipboard(text, localCopies()); }
     QString answeredUsername() const {
         QMutexLocker lock(&m_mutex);
         return m_username;
@@ -1209,11 +1209,17 @@ private slots:
         QTRY_VERIFY(session->seen().contains("clipboard marker"));
         QVERIFY(!session->seen().contains("clipboard from afar"));
 
+        // Text copied here while the remote text is on its way outdates it.
+        session->copyOnRemote("too late");
+        session->setClipboardText("newer");
+        QTRY_VERIFY(session->seen().contains("clipboard newer"));
+        QCOMPARE(clipboard->text(), QString("from afar"));
+
         // Nothing but text, and nothing empty, is shared.
         clipboard->clear();
         session->setClipboardText("marker 2");
         QTRY_VERIFY(session->seen().contains("clipboard marker 2"));
-        QCOMPARE(session->seen().filter("clipboard").size(), 4);
+        QCOMPARE(session->seen().filter("clipboard").size(), 5);
 
         controller->closeSession();
     }
