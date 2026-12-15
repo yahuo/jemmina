@@ -1,6 +1,6 @@
 # Maintainer: yahuo <yahuoking@gmail.com>
 pkgname=jemmina
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 _applehp_commit=5987f1a
 pkgdesc='Remote desktop client for Macs, Windows PCs, Omarchy machines and VNC servers'
@@ -29,7 +29,7 @@ source=(
   "$pkgname-$pkgver.tar.gz::https://github.com/yahuo/jemmina/archive/refs/tags/v$pkgver.tar.gz"
   "remmina-plugin-applehp-$_applehp_commit.tar.gz::https://github.com/yahuo/remmina-plugin-applehp/archive/$_applehp_commit.tar.gz"
 )
-sha256sums=('7f85fe95df90b44b6ccef1f0ff4dba51831ec346237feb995878d2994d477522'
+sha256sums=('a32fd5b6e5843841a9b82e8b8c3334ece7b3bf77c2190b685ea513d8c3ab4534'
             '504c5fb53888610920f1519510319949791194ec9907babf7a6116921de5baed')
 
 prepare() {
