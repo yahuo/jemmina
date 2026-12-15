@@ -2348,9 +2348,15 @@ private slots:
         QTest::keyClick(winWin, Qt::Key_F);
         QTRY_COMPARE(winWin->visibility(), QWindow::FullScreen);
         QCOMPARE(macWin->visibility(), QWindow::Windowed);
+        // The command takes the keyboard back: what is typed next, a d
+        // included, reaches the desktop instead of disconnecting it.
+        QVERIFY(!winView->property("shortcutsReleased").toBool());
+        QTest::keyClick(winWin, Qt::Key_D);
+        QTRY_VERIFY(made[1]->seen().contains(QString("key 0 %1 1").arg(int('d'))));
+        QCOMPARE(backend.controllers().size(), 2);
+        QTest::keyClick(winWin, Qt::Key_Escape, Qt::ShiftModifier);
         QTest::keyClick(winWin, Qt::Key_F);
         QTRY_COMPARE(winWin->visibility(), QWindow::Windowed);
-        QTest::keyClick(winWin, Qt::Key_Escape, Qt::ShiftModifier);
         QVERIFY(!winView->property("shortcutsReleased").toBool());
 
         // Closing the main list window keeps open session windows alive; the app
