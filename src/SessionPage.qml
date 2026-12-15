@@ -95,7 +95,9 @@ Item {
         }
     }
 
-    // What the window itself does while a desktop is connected.
+    // What the window itself does while a desktop is connected. Done with
+    // local shortcuts released, it takes the keyboard back, so typing right
+    // after it reaches the desktop rather than running more of these.
     function act(key) {
         if (key === Qt.Key_F)
             page.fullScreenToggled()
@@ -103,6 +105,10 @@ Item {
             page.controller.closeSession("disconnect, by its key or in the bar")
         else if (key === Qt.Key_Delete && page.controller && page.controller.sessionProtocol !== "applehp")
             view.sendCtrlAltDelete()
+        else
+            return
+        if (view.shortcutsReleased)
+            view.toggleShortcutsReleased()
     }
 
     // One of those, in the bar: its key and its name, and a click does it.
