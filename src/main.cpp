@@ -3,10 +3,13 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 
@@ -25,6 +28,24 @@ int main(int argc, char *argv[]) {
     // a run from build/, and needs qt6-svg's icon engine.
     app.setDesktopFileName("jemmina");
     app.setWindowIcon(QIcon::fromTheme("jemmina", QIcon(":/jemmina.svg")));
+
+    // One Jemmina per user: they would each keep, and write over, the same
+    // connections. A second start brings the running one's window forward
+    // and quits; a socket left by a crash is taken over. The offscreen look
+    // run (below) is a separate check and leaves a running Jemmina alone.
+    const bool look = qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT");
+    const QString socketName = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/jemmina.socket";
+    QLocalServer instance;
+    if (!look) {
+        QLocalSocket running;
+        running.connectToServer(socketName);
+        if (running.waitForConnected(500)) {
+            running.disconnectFromServer();
+            return 0;
+        }
+        QLocalServer::removeServer(socketName);
+        instance.listen(socketName);
+    }
 
     QQuickStyle::setStyle("Material");
 
@@ -45,6 +66,19 @@ int main(int argc, char *argv[]) {
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+
+    QObject::connect(&instance, &QLocalServer::newConnection, &app, [&instance, &engine] {
+        while (QLocalSocket *other = instance.nextPendingConnection())
+            other->deleteLater();
+        if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
+            if (window->visibility() == QWindow::Minimized)
+                window->showNormal();
+            else
+                window->show();
+            window->raise();
+            window->requestActivate();
+        }
+    });
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
