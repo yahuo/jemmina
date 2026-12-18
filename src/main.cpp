@@ -26,7 +26,7 @@ int main(int argc, char *argv[]) {
     qputenv("QT_WAYLAND_USE_DATA_CONTROL", "1");
     QGuiApplication app(argc, argv);
     app.setApplicationName("jemmina");
-    app.setApplicationVersion("0.2.2");
+    app.setApplicationVersion("0.2.3");
 
     // Matches the window to jemmina.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers
