@@ -19,6 +19,11 @@
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
+    // Without a focused window, wl_data_device tells this app of no copy made
+    // elsewhere, so text the remote desktop announces then looks new and is
+    // copied over whatever the local app put there. The data-control protocol
+    // keeps the local clipboard in view whatever has focus.
+    qputenv("QT_WAYLAND_USE_DATA_CONTROL", "1");
     QGuiApplication app(argc, argv);
     app.setApplicationName("jemmina");
     app.setApplicationVersion("0.2.2");
