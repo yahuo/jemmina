@@ -1,8 +1,8 @@
 # Maintainer: yahuo <yahuoking@gmail.com>
 pkgname=jemmina
-pkgver=0.2.3
+pkgver=0.3.0
 pkgrel=1
-_applehp_commit=5987f1a
+_applehp_commit=342defb
 pkgdesc='Remote desktop client for Macs, Windows PCs, Omarchy machines and VNC servers'
 arch=('x86_64')
 url='https://github.com/yahuo/jemmina'
@@ -11,6 +11,8 @@ depends=(
   'ffmpeg'
   'freerdp'
   'libdrm'
+  'libglvnd'
+  'libpipewire'
   'libsecret'
   'libva'
   'libvncserver'
@@ -22,15 +24,15 @@ depends=(
 )
 makedepends=('cmake' 'go' 'rust' 'wayland-protocols')
 optdepends=(
-  'openssh: connecting to Omarchy machines'
+  "openssh: connecting to Omarchy machines, and starting a Mac's applications"
   'ttf-jetbrains-mono-nerd: protocol icons in the connection list'
 )
 source=(
   "$pkgname-$pkgver.tar.gz::https://github.com/yahuo/jemmina/archive/refs/tags/v$pkgver.tar.gz"
   "remmina-plugin-applehp-$_applehp_commit.tar.gz::https://github.com/yahuo/remmina-plugin-applehp/archive/$_applehp_commit.tar.gz"
 )
-sha256sums=('f8e42c5e496d2ca1b481069a572b4a362def977073d1a6fba0d27336a596abae'
-            '504c5fb53888610920f1519510319949791194ec9907babf7a6116921de5baed')
+sha256sums=('f5e90b78d738b6cd78f6c8f03cf4f1c3f749b2adaff51f089c07403c2a47a057'
+            '6519b97c3a10cec22796dca06d69671d89bf2ff847ec5e5fb2a4a41d121ea709')
 
 prepare() {
   # GitHub names the directory after the full commit.
