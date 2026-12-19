@@ -27,7 +27,7 @@ int main(int argc, char *argv[]) {
     qputenv("QT_WAYLAND_USE_DATA_CONTROL", "1");
     QGuiApplication app(argc, argv);
     app.setApplicationName("jemmina");
-    app.setApplicationVersion("0.2.3");
+    app.setApplicationVersion("0.3.0");
 
     // `jemmina --connect <id>` opens that connection in place of the list, and
     // with `--app <bundle id>` has that Mac bring the application up: what the
