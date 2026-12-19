@@ -590,6 +590,8 @@ void GliffSession::send(quint64 handle, const Input &input) {
         gliff_send_clipboard_text(handle, text.constData(), text.size());
         break;
     }
+    case Input::Drag:
+        break;
     }
 }
 

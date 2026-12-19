@@ -1,10 +1,37 @@
 #include "sessioncontroller.h"
 
+#include <QBuffer>
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QGuiApplication>
+#include <QImage>
+#include <QMimeData>
 #include <QPointer>
 
 #include "log.h"
+
+namespace {
+
+// Copied text or an image larger than this, in bytes, stays on the machine it
+// was copied on.
+constexpr qsizetype largestSharedClipboard = 16 * 1024 * 1024;
+
+// The image on the clipboard as a PNG: its own bytes when it is one, else
+// encoded. Empty without an image, or when text was copied with it, which
+// is what a session takes then.
+QByteArray copiedPng(const QMimeData *data) {
+    if (!data || data->hasText() || !(data->hasFormat("image/png") || data->hasImage()))
+        return {};
+    QByteArray png = data->data("image/png");
+    if (png.isEmpty()) {
+        QBuffer buffer(&png);
+        buffer.open(QIODevice::WriteOnly);
+        qvariant_cast<QImage>(data->imageData()).save(&buffer, "PNG");
+    }
+    return png;
+}
+
+} // namespace
 
 SessionController::SessionController(const QString &id, ConnectionStore *connections, SecretStore *secrets,
                                      SessionFactory factory, QObject *sessionParent, QObject *parent)
@@ -98,8 +125,10 @@ void SessionController::start(const QString &password) {
     m_typedPassword.clear();
     m_remember = false;
     m_sharedText.clear();
+    m_sharedImage.clear();
     connect(m_session, &Session::stateChanged, this, &SessionController::sessionStateChanged);
     connect(m_session, &Session::remoteClipboardChanged, this, &SessionController::remoteClipboardChanged);
+    connect(m_session, &Session::remoteClipboardImageChanged, this, &SessionController::remoteClipboardImageChanged);
     connect(m_session, &Session::credentialsRequested, this, [this](bool needsUsername, const QString &username) {
         setQuestion({{"kind", "credentials"}, {"needsUsername", needsUsername}, {"username", username}});
     });
@@ -136,10 +165,29 @@ void SessionController::sessionStateChanged() {
 void SessionController::localClipboardChanged() {
     if (!m_session || m_session->state() != Session::Connected)
         return;
-    const QString text = QGuiApplication::clipboard()->text();
-    if (text.isEmpty() || text == m_sharedText)
+    const QClipboard *clipboard = QGuiApplication::clipboard();
+    if (m_session->sharesImages()) {
+        const QByteArray png = copiedPng(clipboard->mimeData());
+        if (!png.isEmpty()) {
+            const QByteArray digest = QCryptographicHash::hash(png, QCryptographicHash::Sha256);
+            if (png.size() > largestSharedClipboard || digest == m_sharedImage)
+                return;
+            m_sharedImage = digest;
+            m_sharedText.clear();
+            m_session->setClipboardImage(png);
+            return;
+        }
+    }
+    const QString text = clipboard->text();
+    if (text.isEmpty()) {
+        m_sharedText.clear();
+        m_sharedImage.clear();
+        return;
+    }
+    if (text == m_sharedText || text.toUtf8().size() > largestSharedClipboard)
         return;
     m_sharedText = text;
+    m_sharedImage.clear();
     m_session->setClipboardText(text);
 }
 
@@ -147,9 +195,23 @@ void SessionController::remoteClipboardChanged(const QString &text) {
     if (text.isEmpty())
         return;
     m_sharedText = text;
+    m_sharedImage.clear();
     QClipboard *clipboard = QGuiApplication::clipboard();
     if (clipboard->text() != text)
         clipboard->setText(text);
+}
+
+// The PNG as it came: an application that pastes images asks for it by that
+// name, and nothing is decoded here to hold it.
+void SessionController::remoteClipboardImageChanged(const QByteArray &png) {
+    const QByteArray digest = QCryptographicHash::hash(png, QCryptographicHash::Sha256);
+    if (png.isEmpty() || digest == m_sharedImage)
+        return;
+    m_sharedImage = digest;
+    m_sharedText.clear();
+    auto *data = new QMimeData;
+    data->setData("image/png", png);
+    QGuiApplication::clipboard()->setMimeData(data);
 }
 
 void SessionController::snapshotConnection() {

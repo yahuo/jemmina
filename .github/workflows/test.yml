@@ -30,7 +30,7 @@ jobs:
         with:
           repository: yahuo/remmina-plugin-applehp
           # The bridge's C interface changes with it, so it's pinned.
-          ref: 5987f1ab4835a5219933135a155bc74e22c9fb3a
+          ref: 3c45b910fd7fa4cf7a382bc5e84fc6e386b0dc97
           ssh-key: ${{ secrets.APPLEHP_DEPLOY_KEY }}
           path: remmina-plugin-applehp
 
@@ -39,7 +39,7 @@ jobs:
           pacman -S --noconfirm --needed \
             base-devel cmake pkgconf dbus go rust \
             qt6-base qt6-declarative qt6-svg qt6-wayland \
-            freerdp libvncserver libsecret ffmpeg libva libdrm \
+            freerdp libvncserver libsecret ffmpeg libva libdrm libglvnd libpipewire \
             wayland wayland-protocols ttf-dejavu
 
       - name: Set up a user and a locale like a desktop's
