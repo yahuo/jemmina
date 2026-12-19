@@ -30,7 +30,7 @@ jobs:
         with:
           repository: yahuo/remmina-plugin-applehp
           # The bridge's C interface changes with it, so it's pinned.
-          ref: 3c45b910fd7fa4cf7a382bc5e84fc6e386b0dc97
+          ref: 342defb72faf3c2382048bc55b4b055f7dce5972
           ssh-key: ${{ secrets.APPLEHP_DEPLOY_KEY }}
           path: remmina-plugin-applehp
 

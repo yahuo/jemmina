@@ -52,6 +52,52 @@ cd jemmina/packaging
 makepkg -si
 ```
 
+## A Mac's applications in the app launcher
+
+An application of a Mac can be started from the app launcher here as if it
+were installed: press `A` on a Mac in the list, type to narrow its
+applications, and `Enter` writes a launcher for the one selected, under the
+application's own name and icon. Starting it opens the Mac in a window of its
+own, which the compositor shows under that name and icon, and has the Mac
+bring the application up once its desktop is. The picture, the keys and the
+sound are the Screen Sharing session's as ever, so one application at a time:
+a launcher started while its Mac is open already shows that window, and brings
+its application up there, as a Mac takes one High Performance session.
+
+The Mac's display is as large as the window here, and an application that
+comes up smaller than it is made to fill it, with the keys macOS has for
+that (Fn Control F, from macOS 15), typed in the session. A Mac that is
+locked brings the application up behind its lock; its window is filled once
+the Mac is unlocked, within two minutes. A window that cannot be resized, a
+calculator's, stays the size it is.
+
+Nothing is installed on the Mac. Beside the session it is asked over `ssh`,
+with what macOS brings: for its applications and an icon (each `Info.plist`,
+and `sips`), and to bring one up (`open -b`). So `ssh` has to get in without
+a question, or it gives up rather than ask:
+
+- Remote Login is on at the Mac (System Settings > General > Sharing).
+- A key of yours is accepted there; a password is never asked for.
+- The Mac's host key is known here: `ssh` to it once by hand.
+
+`ssh` goes to the host just as the connection names it, without the port (that
+is Screen Sharing's), and as the connection's user. What `~/.ssh/config` and
+`known_hosts` say of that name therefore holds: a `Host` entry for it sets the
+key, the port or a jump host, and it is that name whose host key must be
+known.
+
+When `ssh` fails, the list of applications says why in `ssh`'s words. Started
+from a launcher, the Mac's desktop still opens, without the application, and
+the log has the reason (`journalctl --user -t jemmina`).
+
+A launcher runs `jemmina --connect <connection id> --app <bundle id>`, so
+`jemmina` has to be on the `PATH`, as it is once installed. Without `--app`
+that opens any connection right away, in place of the list; the ids are in
+`~/.config/jemmina/connections.json`. A launcher is two files, to delete when
+it is no longer wanted:
+`~/.local/share/applications/jemmina-<connection id>-<bundle id>.desktop` and
+the icon of that name in `~/.local/share/applications/icons/`.
+
 ## Shortcuts
 
 In the list:
@@ -60,6 +106,7 @@ In the list:
 | --- | --- |
 | `Enter` | Connect |
 | `N` / `E` / `D` | Add, edit, or delete (after asking) a connection |
+| `A` | Put an application of the selected Mac in the app launcher |
 | `/` | Search; `Esc` gives the search up |
 | `Up` `Down` `Home` `End` | Move through the list |
 | `?` | Show or hide the shortcuts |
@@ -106,6 +153,7 @@ wayland-protocols, Go, and Rust.
   over those desktops.
 - Dragging files out of a Mac, or onto anything but a Mac. How a transfer
   went is only in the log.
+- Listing or removing the launchers of a Mac's applications from the window.
 
 ## License
 
