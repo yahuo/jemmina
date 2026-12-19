@@ -3,13 +3,15 @@
 #include <QHash>
 #include <QPointer>
 #include <QQuickItem>
+#include <QQuickWindow>
 #include <QSet>
 
 #include "session.h"
 #include "shortcutinhibitor.h"
 
 // The remote desktop in the window: draws the session's latest frame, fitted
-// to the item, and sends the pointer and keyboard to the session.
+// to the item, and sends the pointer, the keyboard and dropped files to the
+// session. It wears the remote pointer's shape when the session brings one.
 class RemoteView : public QQuickItem {
     Q_OBJECT
     Q_PROPERTY(Session *session READ session WRITE setSession NOTIFY sessionChanged)
@@ -47,6 +49,8 @@ signals:
 protected:
     QSGNode *updatePaintNode(QSGNode *node, UpdatePaintNodeData *data) override;
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
+    void itemChange(ItemChange change, const ItemChangeData &data) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
     bool event(QEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
@@ -57,9 +61,17 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dragMoveEvent(QDragMoveEvent *event) override;
+    void dragLeaveEvent(QDragLeaveEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
 
 private:
     bool live() const;
+    // Tells the session how its frames are drawn here, and whether the
+    // window is shown at all.
+    void describeWindow();
+    void updateCursor();
     QPoint toRemote(const QPointF &position) const;
     void sendKey(QKeyEvent *event, bool down);
     void releaseKeys(bool swallowFutureReleases = false);
@@ -69,6 +81,9 @@ private:
     void updateGrab();
 
     QPointer<Session> m_session;
+    // The window this is in, whose events tell when it is hidden and shown.
+    QPointer<QQuickWindow> m_watched;
+    bool m_wasVisible = false;
     bool m_frameChanged = false;
     bool m_hostKeyHeld = false;
     bool m_shortcutsReleased = false;

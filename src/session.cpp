@@ -1,8 +1,10 @@
 #include "session.h"
 
+#include <QPixmap>
 #include <QThread>
 
 #include "log.h"
+#include "videoframe.h"
 
 Session::Session(QObject *parent) : QObject(parent) {}
 
@@ -22,6 +24,31 @@ void Session::shutdown() {
 QImage Session::frame() const {
     QMutexLocker lock(&m_frameMutex);
     return m_frame;
+}
+
+std::shared_ptr<VideoFrame> Session::videoFrame() const {
+    QMutexLocker lock(&m_frameMutex);
+    return m_videoFrame;
+}
+
+Session::Renderer Session::renderer() const {
+    QMutexLocker lock(&m_frameMutex);
+    return m_renderer;
+}
+
+void Session::setRenderer(const Renderer &renderer) {
+    {
+        QMutexLocker lock(&m_frameMutex);
+        if (renderer == m_renderer)
+            return;
+        m_renderer = renderer;
+    }
+    rendererChanged();
+}
+
+void Session::setShown(bool shown) {
+    if (m_shown.exchange(shown) != shown)
+        shownChanged();
 }
 
 void Session::open(const Target &target) {
@@ -73,8 +100,9 @@ void Session::enqueue(const Input &input) {
         // falls behind.
         if (!m_inputs.isEmpty()) {
             Input &last = m_inputs.last();
-            const bool sameMove = input.type == Input::Pointer && last.type == Input::Pointer
-                                  && last.buttons == input.buttons;
+            const bool sameMove = input.type == last.type
+                                  && ((input.type == Input::Pointer && last.buttons == input.buttons)
+                                      || (input.type == Input::Drag && input.step == DragMove && last.step == DragMove));
             const bool replaces = input.type == last.type && (input.type == Input::Viewport || input.type == Input::Clipboard);
             if (sameMove || replaces) {
                 last = input;
@@ -135,6 +163,23 @@ void Session::setClipboardText(const QString &text) {
     enqueue(input);
 }
 
+void Session::setClipboardImage(const QByteArray &png) {
+    Input input;
+    input.type = Input::Clipboard;
+    input.image = png;
+    enqueue(input);
+}
+
+void Session::drag(DragStep step, const QPoint &position, const QStringList &files) {
+    Input input;
+    input.type = Input::Drag;
+    input.step = step;
+    input.position = position;
+    input.files = files;
+    input.frameTag = m_frameTag;
+    enqueue(input);
+}
+
 QImage Session::opaqueCopy(const uchar *pixels, int width, int height, qsizetype stride) {
     QImage image(width, height, QImage::Format_RGB32);
     if (image.isNull())
@@ -149,11 +194,26 @@ QImage Session::opaqueCopy(const uchar *pixels, int width, int height, qsizetype
 }
 
 void Session::publish(const QImage &frame, quint64 tag) {
+    std::shared_ptr<VideoFrame> replaced;
     {
         QMutexLocker lock(&m_frameMutex);
         m_frame = frame;
+        replaced.swap(m_videoFrame);
     }
-    QMetaObject::invokeMethod(this, [this, size = frame.size(), tag] {
+    announce(frame.size(), tag);
+}
+
+void Session::publish(std::shared_ptr<VideoFrame> frame, const QSize &size, quint64 tag) {
+    {
+        QMutexLocker lock(&m_frameMutex);
+        m_frame = QImage();
+        frame.swap(m_videoFrame);
+    }
+    announce(size, tag);
+}
+
+void Session::announce(const QSize &size, quint64 tag) {
+    QMetaObject::invokeMethod(this, [this, size, tag] {
         if (size != m_remoteSize) {
             m_remoteSize = size;
             emit remoteSizeChanged();
@@ -177,6 +237,29 @@ void Session::remoteClipboard(const QString &text) {
     QMetaObject::invokeMethod(this, [this, text] {
         if (m_state == Connected)
             emit remoteClipboardChanged(text);
+    }, Qt::QueuedConnection);
+}
+
+void Session::remoteClipboardImage(const QByteArray &png) {
+    QMetaObject::invokeMethod(this, [this, png] {
+        if (m_state == Connected)
+            emit remoteClipboardImageChanged(png);
+    }, Qt::QueuedConnection);
+}
+
+void Session::remoteCursor(const QImage &image, const QPoint &hotspot) {
+    // A pixmap is the GUI thread's to make.
+    QMetaObject::invokeMethod(this, [this, image, hotspot] {
+        m_hasCursor = !image.isNull();
+        m_cursor = m_hasCursor ? QCursor(QPixmap::fromImage(image), hotspot.x(), hotspot.y()) : QCursor();
+        emit cursorChanged();
+    }, Qt::QueuedConnection);
+}
+
+void Session::remoteCursorShown(bool shown) {
+    QMetaObject::invokeMethod(this, [this, shown] {
+        m_cursorHidden = !shown;
+        emit cursorChanged();
     }, Qt::QueuedConnection);
 }
 

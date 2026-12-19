@@ -1,8 +1,12 @@
 #include "remoteview.h"
 
+#include <QMimeData>
 #include <QQuickWindow>
 #include <QSGImageNode>
 #include <QtQml>
+
+#include "videoframe.h"
+#include "videonode.h"
 
 namespace {
 
@@ -40,6 +44,17 @@ quint64 keyToken(const QKeyEvent *event) {
     return (quint64(1) << 32) | quint32(event->key());
 }
 
+// The files of this machine among what is being dragged.
+QStringList localFiles(const QMimeData *data) {
+    QStringList files;
+    if (data->hasUrls()) {
+        for (const QUrl &url : data->urls())
+            if (url.isLocalFile())
+                files << url.toLocalFile();
+    }
+    return files;
+}
+
 } // namespace
 
 void registerJemminaTypes() {
@@ -49,6 +64,7 @@ void registerJemminaTypes() {
 
 RemoteView::RemoteView(QQuickItem *parent) : QQuickItem(parent) {
     setFlag(ItemHasContents);
+    setFlag(ItemAcceptsDrops);
     setAcceptedMouseButtons(Qt::AllButtons);
     setAcceptHoverEvents(true);
 }
@@ -83,9 +99,13 @@ void RemoteView::setSession(Session *session) {
                 setShortcutsReleased(false);
             }
             updateGrab();
+            updateCursor();
         });
+        connect(session, &Session::cursorChanged, this, &RemoteView::updateCursor);
     }
+    describeWindow();
     updateGrab();
+    updateCursor();
     m_frameChanged = true;
     update();
     emit sessionChanged();
@@ -105,12 +125,30 @@ QRectF RemoteView::fit(const QSizeF &item, const QSize &frame, qreal devicePixel
     return QRectF(QPointF((item.width() - size.width()) / 2, (item.height() - size.height()) / 2), size);
 }
 
+// The frame is an image, drawn as a texture made of it, or a video frame as
+// its decoder left it, which a VideoNode draws itself.
 QSGNode *RemoteView::updatePaintNode(QSGNode *node, UpdatePaintNodeData *) {
-    const QImage frame = m_session ? m_session->frame() : QImage();
-    if (frame.isNull()) {
+    const std::shared_ptr<VideoFrame> video = m_session ? m_session->videoFrame() : nullptr;
+    const QImage frame = m_session && !video ? m_session->frame() : QImage();
+    const qreal ratio = window()->effectiveDevicePixelRatio();
+    auto *videoNode = dynamic_cast<VideoNode *>(node);
+    const bool drawsVideo = video && window()->rendererInterface()->graphicsApi() == QSGRendererInterface::OpenGL;
+    if (node && (drawsVideo != bool(videoNode) || (!drawsVideo && frame.isNull()))) {
         delete node;
-        return nullptr;
+        node = videoNode = nullptr;
     }
+    if (drawsVideo) {
+        if (!videoNode)
+            videoNode = new VideoNode(window());
+        const QSize shape(video->frame.width, video->frame.height);
+        const QRectF area = fit(size(), shape, ratio);
+        videoNode->setFrame(video);
+        videoNode->setRect(area, qAbs(area.width() * ratio - shape.width()) >= 1);
+        videoNode->markDirty(QSGNode::DirtyMaterial);
+        return videoNode;
+    }
+    if (frame.isNull())
+        return nullptr;
     auto *image = static_cast<QSGImageNode *>(node);
     if (!image) {
         image = window()->createImageNode();
@@ -121,7 +159,6 @@ QSGNode *RemoteView::updatePaintNode(QSGNode *node, UpdatePaintNodeData *) {
         image->setTexture(window()->createTextureFromImage(frame));
         m_frameChanged = false;
     }
-    const qreal ratio = window()->effectiveDevicePixelRatio();
     const QRectF area = fit(size(), frame.size(), ratio);
     image->setRect(area);
     // Pixel for pixel when the frame fits as it is, smoothed when scaled.
@@ -133,6 +170,48 @@ QSGNode *RemoteView::updatePaintNode(QSGNode *node, UpdatePaintNodeData *) {
 void RemoteView::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) {
     QQuickItem::geometryChange(newGeometry, oldGeometry);
     update();
+}
+
+void RemoteView::itemChange(ItemChange change, const ItemChangeData &data) {
+    QQuickItem::itemChange(change, data);
+    if (change != ItemSceneChange)
+        return;
+    if (m_watched)
+        m_watched->removeEventFilter(this);
+    m_watched = data.window;
+    m_wasVisible = false;
+    if (m_watched)
+        m_watched->installEventFilter(this);
+    describeWindow();
+}
+
+// The window says nothing when it is covered or uncovered but this.
+bool RemoteView::eventFilter(QObject *watched, QEvent *event) {
+    if (event->type() == QEvent::Expose || event->type() == QEvent::WindowStateChange || event->type() == QEvent::Show
+        || event->type() == QEvent::Hide)
+        QMetaObject::invokeMethod(this, &RemoteView::describeWindow, Qt::QueuedConnection);
+    return QQuickItem::eventFilter(watched, event);
+}
+
+void RemoteView::describeWindow() {
+    if (!m_session)
+        return;
+    const QQuickWindow *shownIn = window();
+    if (shownIn)
+        m_session->setRenderer(VideoNode::renderer(shownIn));
+    if (shownIn && shownIn->isVisible())
+        m_wasVisible = true;
+    // Only a window that was shown can be hidden: closed, minimized, or covered
+    // so that the compositor stopped asking for its frames.
+    m_session->setShown(!shownIn || !m_wasVisible
+                        || (shownIn->isVisible() && shownIn->isExposed() && shownIn->visibility() != QWindow::Minimized));
+}
+
+void RemoteView::updateCursor() {
+    if (live() && !m_shortcutsReleased && m_session->hasCursor())
+        setCursor(m_session->cursor());
+    else
+        unsetCursor();
 }
 
 QPoint RemoteView::toRemote(const QPointF &position) const {
@@ -263,6 +342,7 @@ void RemoteView::setShortcutsReleased(bool released) {
     }
     m_shortcutsReleased = released;
     updateGrab();
+    updateCursor();
     emit shortcutsReleasedChanged();
 }
 
@@ -349,6 +429,38 @@ void RemoteView::hoverMoveEvent(QHoverEvent *event) {
 void RemoteView::wheelEvent(QWheelEvent *event) {
     if (live() && !m_shortcutsReleased)
         m_session->wheel(toRemote(event->position()), event->angleDelta());
+}
+
+// Files dragged in from this machine are the session's to take: it hears
+// where they are until they leave or are dropped.
+void RemoteView::dragEnterEvent(QDragEnterEvent *event) {
+    const QStringList files = live() && m_session->takesFiles() ? localFiles(event->mimeData()) : QStringList();
+    if (files.isEmpty()) {
+        event->ignore();
+        return;
+    }
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+    m_session->drag(Session::DragEnter, toRemote(event->position()), files);
+}
+
+void RemoteView::dragMoveEvent(QDragMoveEvent *event) {
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+    if (live())
+        m_session->drag(Session::DragMove, toRemote(event->position()));
+}
+
+void RemoteView::dragLeaveEvent(QDragLeaveEvent *) {
+    if (live())
+        m_session->drag(Session::DragLeave);
+}
+
+void RemoteView::dropEvent(QDropEvent *event) {
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+    if (live())
+        m_session->drag(Session::Drop, toRemote(event->position()), localFiles(event->mimeData()));
 }
 
 quint32 RemoteView::keysymFor(int key, const QString &text) {

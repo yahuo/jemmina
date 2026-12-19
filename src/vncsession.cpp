@@ -137,6 +137,7 @@ void VncSession::send(rfbClient *client, const Input &input) {
             SendKeyEvent(client, input.keysym, input.down);
         break;
     case Input::Viewport:
+    case Input::Drag:
         break;
     case Input::Clipboard:
         m_clipboardText = input.text;

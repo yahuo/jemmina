@@ -23,6 +23,9 @@ pkg_check_modules(VNC REQUIRED IMPORTED_TARGET libvncclient)
 pkg_check_modules(RDP REQUIRED IMPORTED_TARGET freerdp3 freerdp-client3 winpr3)
 pkg_check_modules(SECRET REQUIRED IMPORTED_TARGET libsecret-1)
 pkg_check_modules(APPLEHP_DEPS REQUIRED IMPORTED_TARGET libavcodec libavutil libswscale libva libdrm)
+# A Mac's video is drawn from the GPU's own buffers through EGL, and its sound
+# is played through PipeWire.
+pkg_check_modules(MAC_MEDIA REQUIRED IMPORTED_TARGET egl libpipewire-0.3)
 
 # The Wayland protocol that has the compositor leave its shortcuts to the
 # remote desktop. Qt has no API for it, so its client code is generated here.
@@ -103,7 +106,7 @@ set_source_files_properties("${inhibit_header}" "${inhibit_code}" PROPERTIES SKI
 target_include_directories(jemmina_core PUBLIC src PRIVATE "${inhibit_out}")
 target_link_libraries(jemmina_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus
-  PkgConfig::VNC PkgConfig::RDP PkgConfig::SECRET PkgConfig::WAYLAND applehp gliff_bridge)
+  PkgConfig::VNC PkgConfig::RDP PkgConfig::SECRET PkgConfig::WAYLAND PkgConfig::MAC_MEDIA applehp gliff_bridge)
 target_compile_options(jemmina_core PUBLIC -Wall -Wextra)
 
 add_executable(jemmina src/main.cpp src/resources.qrc)

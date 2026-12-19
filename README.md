@@ -9,7 +9,7 @@ you connect to, in the desktop's own theme, language and corners.
 
 | Connects to | Through | Copied text |
 | --- | --- | --- |
-| A Mac | macOS Screen Sharing in High Performance mode (HEVC), via [remmina-plugin-applehp](https://github.com/yahuo/remmina-plugin-applehp) | Both ways |
+| A Mac | macOS Screen Sharing in High Performance mode (HEVC, with the Mac's sound), via [remmina-plugin-applehp](https://github.com/yahuo/remmina-plugin-applehp) | Both ways, and copied images too |
 | A Windows PC, or any RDP server | FreeRDP 3, with H.264, sound, and a desktop that follows the window's size | Both ways |
 | Any VNC server | libvncclient | Both ways; Latin-1 only when the server lacks the extended clipboard |
 | Another Omarchy machine | [gliff](https://github.com/omacom/gliff), Omarchy's own remote desktop, over SSH with your keys | Both ways |
@@ -19,6 +19,13 @@ you connect to, in the desktop's own theme, language and corners.
 - Connections are kept in `~/.config/jemmina/connections.json`, passwords in
   the desktop's keyring. A missing password or an unknown certificate is
   asked about on the way in.
+- A Mac's video is decoded on the GPU that draws the window (VA-API) and
+  shown from there without a copy, in 4:4:4 where that GPU decodes it and
+  4:2:0 elsewhere; where the GPU cannot, the CPU decodes it. Nothing is
+  decoded while the window is minimized or out of sight.
+- A Mac's sound plays through PipeWire, the pointer takes the shapes the Mac
+  gives it, and files dragged onto the window are sent to the Mac, into the
+  folder they are dropped on.
 
 ## Install
 
@@ -89,14 +96,16 @@ bin/test
 ```
 
 It needs Qt 6 (base, declarative, svg, wayland, with private headers),
-FreeRDP 3, libvncserver, libsecret, FFmpeg, libva, libdrm, wayland-protocols,
-Go, and Rust.
+FreeRDP 3, libvncserver, libsecret, FFmpeg, libva, libdrm, EGL, PipeWire,
+wayland-protocols, Go, and Rust.
 
 ## Not built yet
 
-- Images and files on the shared clipboard; only text is shared.
-- The remote pointer's shape; the local arrow is shown over every desktop.
-- GPU drawing of the Mac's video; it is decoded on the CPU.
+- Images on the shared clipboard of anything but a Mac, and files on any.
+- The remote pointer's shape of anything but a Mac; the local arrow is shown
+  over those desktops.
+- Dragging files out of a Mac, or onto anything but a Mac. How a transfer
+  went is only in the log.
 
 ## License
 

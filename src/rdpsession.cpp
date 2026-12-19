@@ -393,6 +393,8 @@ void RdpSession::send(rdpContext *context, const Input &input) {
             offerClipboard(m_clipboard);
         break;
     }
+    case Input::Drag:
+        break;
     }
 }
 

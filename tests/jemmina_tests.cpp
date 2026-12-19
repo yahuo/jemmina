@@ -1,3 +1,4 @@
+#include <QBuffer>
 #include <QCborArray>
 #include <QClipboard>
 #include <QCborValue>
@@ -7,10 +8,14 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QMimeData>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQuickItem>
+#include <QQuickItemGrabResult>
 #include <QQuickStyle>
+#include <QQuickView>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
@@ -24,15 +29,20 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/opt.h>
+
+#include "bridge_types.h"
 }
 
 #include "applehpsession.h"
+#include "audioplayer.h"
 #include "backend.h"
 #include "gliffsession.h"
 #include "rdpsession.h"
 #include "remoteview.h"
 #include "theme.h"
 #include "translator.h"
+#include "videoframe.h"
+#include "videonode.h"
 #include "vncsession.h"
 
 namespace {
@@ -209,6 +219,8 @@ struct FakePlan {
     bool showsCertificate = false;
     QString error;
     bool authFailed = false;
+    // Takes copied images and dropped files, as a Mac's session does.
+    bool mac = false;
 };
 
 class FakeSession : public Session {
@@ -219,6 +231,19 @@ public:
     Target opened() const { return target(); }
     // Something copied on the remote desktop.
     void copyOnRemote(const QString &text) { remoteClipboard(text); }
+    void copyImageOnRemote(const QByteArray &png) { remoteClipboardImage(png); }
+    // The remote pointer changes its shape, or is hidden and shown.
+    void pointOnRemote(const QImage &image, const QPoint &hotspot) { remoteCursor(image, hotspot); }
+    void showPointerOnRemote(bool shown) { remoteCursorShown(shown); }
+    // A frame as a decoder left it, in place of an image.
+    void show(const std::shared_ptr<VideoFrame> &frame) {
+        publish(frame, QSize(frame->frame.width, frame->frame.height));
+    }
+    bool sharesImages() const override { return m_plan.mac; }
+    bool takesFiles() const override { return m_plan.mac; }
+    // What the view told of its window.
+    bool isShown() const { return shown(); }
+    Renderer drawnWith() const { return renderer(); }
     QString answeredUsername() const {
         QMutexLocker lock(&m_mutex);
         return m_username;
@@ -228,7 +253,8 @@ public:
         return m_password;
     }
     // The input received, one line each: "key <keycode> <keysym> <down>",
-    // "pointer <x> <y> <buttons>", "viewport <width>x<height>", "clipboard <text>".
+    // "pointer <x> <y> <buttons>", "viewport <width>x<height>", "clipboard <text>",
+    // "clipboard image <bytes>", "drag <step> <x> <y> <files>".
     QStringList seen() const {
         QMutexLocker lock(&m_mutex);
         return m_seen;
@@ -269,7 +295,11 @@ protected:
                 else if (input.type == Input::Viewport)
                     m_seen << QString("viewport %1x%2").arg(input.viewport.width()).arg(input.viewport.height());
                 else if (input.type == Input::Clipboard)
-                    m_seen << "clipboard " + input.text;
+                    m_seen << (input.image.isEmpty() ? "clipboard " + input.text
+                                                     : QString("clipboard image %1").arg(input.image.size()));
+                else if (input.type == Input::Drag)
+                    m_seen << QString("drag %1 %2 %3 %4").arg(input.step).arg(input.position.x()).arg(input.position.y())
+                                  .arg(input.files.join(','));
             }
         }
     }
@@ -388,6 +418,93 @@ QByteArray encodeH264Plane(int width, int height, const std::vector<uint8_t> &y,
     av_frame_free(&frame);
     avcodec_free_context(&ctx);
     return out;
+}
+
+// NAL units between start codes, as the Mac's video comes: each behind its
+// length, four bytes, big-endian.
+QByteArray lengthPrefixed(const uint8_t *data, int size) {
+    QByteArray out;
+    int start = -1;
+    auto unit = [&](int end) {
+        if (start < 0 || end <= start)
+            return;
+        const quint32 length = qToBigEndian(quint32(end - start));
+        out.append(reinterpret_cast<const char *>(&length), 4);
+        out.append(reinterpret_cast<const char *>(data + start), end - start);
+    };
+    for (int i = 0; i + 3 <= size;) {
+        if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
+            // A zero before the start code is the code's own.
+            unit(i > 0 && data[i - 1] == 0 ? i - 1 : i);
+            start = i += 3;
+        } else {
+            ++i;
+        }
+    }
+    unit(size);
+    return out;
+}
+
+// One HEVC keyframe, red in its top left and bottom right quarters and blue
+// in the others, as the bridge hands video out: the parameter sets, then the
+// frame's units. Empty when this FFmpeg has no HEVC encoder.
+struct HevcPicture {
+    QByteArray parameterSets;
+    QByteArray unit;
+};
+
+HevcPicture encodeHevcPicture(int width, int height, AVPixelFormat format) {
+    // BT.709 limited-range YUV for pure red and blue.
+    static const uint8_t red[3] = {63, 102, 240}, blue[3] = {32, 240, 118};
+    HevcPicture picture;
+    const AVCodec *codec = avcodec_find_encoder_by_name("libx265");
+    if (!codec)
+        return picture;
+    AVCodecContext *ctx = avcodec_alloc_context3(codec);
+    AVFrame *frame = av_frame_alloc();
+    AVPacket *pkt = av_packet_alloc();
+    ctx->width = width;
+    ctx->height = height;
+    ctx->pix_fmt = format;
+    ctx->time_base = {1, 60};
+    ctx->framerate = {60, 1};
+    // Not 1: a stream of keyframes alone is in a profile of its own, which
+    // few GPUs decode.
+    ctx->gop_size = 60;
+    ctx->max_b_frames = 0;
+    ctx->color_range = AVCOL_RANGE_MPEG;
+    ctx->colorspace = AVCOL_SPC_BT709;
+    ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    av_opt_set(ctx->priv_data, "preset", "ultrafast", 0);
+    av_opt_set(ctx->priv_data, "tune", "zerolatency", 0);
+    av_opt_set(ctx->priv_data, "x265-params", "log-level=none:qp=4", 0);
+    frame->format = format;
+    frame->width = width;
+    frame->height = height;
+    frame->pts = 0;
+    if (avcodec_open2(ctx, codec, nullptr) >= 0 && av_frame_get_buffer(frame, 0) >= 0) {
+        for (int plane = 0; plane < 3; ++plane) {
+            const bool half = plane && format == AV_PIX_FMT_YUV420P;
+            const int columns = half ? width / 2 : width, rows = half ? height / 2 : height;
+            for (int row = 0; row < rows; ++row)
+                for (int column = 0; column < columns; ++column)
+                    frame->data[plane][row * frame->linesize[plane] + column] =
+                        (column < columns / 2) == (row < rows / 2) ? red[plane] : blue[plane];
+        }
+        if (avcodec_send_frame(ctx, frame) >= 0 && avcodec_send_frame(ctx, nullptr) >= 0) {
+            QByteArray units;
+            while (avcodec_receive_packet(ctx, pkt) >= 0) {
+                units.append(reinterpret_cast<const char *>(pkt->data), pkt->size);
+                av_packet_unref(pkt);
+            }
+            picture.parameterSets = lengthPrefixed(ctx->extradata, ctx->extradata_size);
+            picture.unit = lengthPrefixed(reinterpret_cast<const uint8_t *>(units.constData()), int(units.size()));
+        }
+    }
+    av_packet_free(&pkt);
+    av_frame_free(&frame);
+    avcodec_free_context(&ctx);
+    return picture;
 }
 
 // Encodes a 64x48 test image as gliff H.264 payload(s).
@@ -1446,6 +1563,454 @@ private slots:
         QCOMPARE(display.width, 800);
         QCOMPARE(display.height, 600);
         QVERIFY(!AppleHpSession::displayFor(QSize(), 1, 1920).valid());
+    }
+
+    void macDisplayIsFourKAtMost() {
+        // The Mac makes no display larger than 3840 by 2160 pixels, either
+        // way up: a larger viewport gets the largest of its own shape.
+        AppleHpSession::Display display = AppleHpSession::displayFor(QSize(5120, 2880), 2, 5120);
+        QCOMPARE(display.width, 1920);
+        QCOMPARE(display.height, 1080);
+        QCOMPARE(display.density, 2);
+        QCOMPARE(display.maxSide, 3840);
+        display = AppleHpSession::displayFor(QSize(5120, 1440), 1, 5120);
+        QCOMPARE(display.width, 3840);
+        QCOMPARE(display.height, 1080);
+        display = AppleHpSession::displayFor(QSize(3840, 2400), 1, 3840);
+        QCOMPARE(display.width, 3456);
+        QCOMPARE(display.height, 2160);
+        display = AppleHpSession::displayFor(QSize(4320, 7680), 1, 7680);
+        QCOMPARE(display.width, 2160);
+        QCOMPARE(display.height, 3840);
+        QCOMPARE(display.maxSide, 3840);
+        // 4K itself is left as it is, at either density and either way up.
+        display = AppleHpSession::displayFor(QSize(3840, 2160), 1, 3840);
+        QCOMPARE(display.width, 3840);
+        QCOMPARE(display.height, 2160);
+        display = AppleHpSession::displayFor(QSize(3840, 2160), 2, 3840);
+        QCOMPARE(display.width, 1920);
+        QCOMPARE(display.height, 1080);
+        display = AppleHpSession::displayFor(QSize(2160, 3840), 2, 3840);
+        QCOMPARE(display.width, 1080);
+        QCOMPARE(display.height, 1920);
+        // Extreme aspect ratios never drop below the Mac's smallest short side.
+        display = AppleHpSession::displayFor(QSize(3840, 960), 2, 3840);
+        QCOMPARE(display.width, 1920);
+        QCOMPARE(display.height, 525);
+        display = AppleHpSession::displayFor(QSize(3840, 400), 1, 3840);
+        QCOMPARE(display.width, 3840);
+        QCOMPARE(display.height, 526);
+    }
+
+    void macPointerGoesByTheFrameItWasSeenOn() {
+        const QSize framebuffer(1280, 720);
+        const quint64 tag = AppleHpSession::frameTag(QSize(2560, 1440));
+        QCOMPARE(tag, (quint64(2560) << 32) | 1440);
+        // The frame the position was seen on decides, not the latest one.
+        QCOMPARE(AppleHpSession::toMac(QPoint(1280, 720), tag, QSize(1280, 720), framebuffer), QPoint(640, 360));
+        QCOMPARE(AppleHpSession::toMac(QPoint(2559, 1439), tag, QSize(1280, 720), framebuffer), QPoint(1279, 719));
+        // Without a tag, the latest frame does.
+        QCOMPARE(AppleHpSession::toMac(QPoint(1280, 720), 0, QSize(2560, 1440), framebuffer), QPoint(640, 360));
+        QCOMPARE(AppleHpSession::toMac(QPoint(640, 360), 0, QSize(1280, 720), framebuffer), QPoint(640, 360));
+        // Never outside the Mac's screen, and as it came before any frame.
+        QCOMPARE(AppleHpSession::toMac(QPoint(9000, -5), tag, QSize(), framebuffer), QPoint(1279, 0));
+        QCOMPARE(AppleHpSession::toMac(QPoint(40, 30), 0, QSize(), QSize()), QPoint(40, 30));
+    }
+
+    void clipboardImagesGoBothWaysWithoutEcho() {
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        QList<FakeSession *> made;
+        FakePlan plan;
+        plan.mac = true;
+        Backend backend(dir.path(), &secrets, [&](const QString &protocol) {
+            return made.emplaceBack(new FakeSession(protocol == "applehp" ? plan : FakePlan()));
+        });
+        const QString macId = backend.saveConnection({{"protocol", "applehp"}, {"address", "mac.local"}});
+        const QString vncId = backend.saveConnection({{"protocol", "vnc"}, {"address", "pi.local"}});
+        auto png = [](const QColor &color, int side) {
+            QImage image(side, side, QImage::Format_RGB32);
+            image.fill(color);
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::WriteOnly);
+            image.save(&buffer, "PNG");
+            return bytes;
+        };
+        auto copy = [](const QByteArray &bytes, const QString &text = {}) {
+            auto *data = new QMimeData;
+            data->setData("image/png", bytes);
+            if (!text.isEmpty())
+                data->setText(text);
+            QGuiApplication::clipboard()->setMimeData(data);
+        };
+        QClipboard *clipboard = QGuiApplication::clipboard();
+        const QByteArray red = png(Qt::red, 8), green = png(Qt::green, 12), blue = png(Qt::blue, 16);
+        QVERIFY(red.size() != green.size() && green.size() != blue.size() && blue.size() != red.size());
+        copy(red);
+
+        SessionController *controller = backend.open(macId);
+        QTRY_VERIFY(controller->session());
+        QTRY_COMPARE(controller->session()->state(), Session::Connected);
+        FakeSession *session = made.first();
+        // The image copied before connecting goes once it has, as it is.
+        const QString sentRed = QString("clipboard image %1").arg(red.size());
+        QTRY_VERIFY(session->seen().contains(sentRed));
+
+        // An image from the Mac is offered here as a PNG, and not sent back.
+        session->copyImageOnRemote(green);
+        QTRY_COMPARE(clipboard->mimeData()->data("image/png"), green);
+        session->setClipboardText("marker");
+        QTRY_VERIFY(session->seen().contains("clipboard marker"));
+        QCOMPARE(session->seen().filter("clipboard image").size(), 1);
+
+        // The image the Mac already holds is not sent again; another one is,
+        // encoded when the clipboard has it only as pixels.
+        copy(green);
+        QImage pixels(16, 16, QImage::Format_RGB32);
+        pixels.fill(Qt::blue);
+        clipboard->setImage(pixels);
+        QTRY_VERIFY(session->seen().contains(QString("clipboard image %1").arg(blue.size())));
+        QCOMPARE(session->seen().filter("clipboard image").size(), 2);
+        // Coming back from the Mac, that image is left as it lies here.
+        session->copyImageOnRemote(blue);
+        session->setClipboardText("marker 2");
+        QTRY_VERIFY(session->seen().contains("clipboard marker 2"));
+        QVERIFY(!clipboard->mimeData()->hasFormat("image/png"));
+        QCOMPARE(session->seen().filter("clipboard image").size(), 2);
+
+        // Text copied along with an image is what goes, and after text the
+        // first image goes again.
+        copy(red, "caption");
+        QTRY_VERIFY(session->seen().contains("clipboard caption"));
+        copy(red);
+        QTRY_COMPARE(session->seen().filter(sentRed).size(), 2);
+        // Once the local clipboard is cleared, the same remote image is taken again.
+        clipboard->clear();
+        QTRY_VERIFY(!clipboard->mimeData() || !clipboard->mimeData()->hasFormat("image/png"));
+        session->copyImageOnRemote(red);
+        QTRY_VERIFY(clipboard->mimeData() && clipboard->mimeData()->data("image/png") == red);
+        controller->closeSession();
+
+        // A session that shares only text gets none of an image.
+        SessionController *textOnly = backend.open(vncId);
+        QTRY_VERIFY(textOnly->session());
+        QTRY_COMPARE(textOnly->session()->state(), Session::Connected);
+        copy(green);
+        made.last()->setClipboardText("marker");
+        QTRY_VERIFY(made.last()->seen().contains("clipboard marker"));
+        QCOMPARE(made.last()->seen().filter("clipboard").size(), 1);
+        textOnly->closeSession();
+    }
+
+    void theRemotePointerShapeIsWorn() {
+        QQuickWindow window;
+        RemoteView view;
+        view.setParentItem(window.contentItem());
+        FakeSession session({});
+        session.open({});
+        QTRY_COMPARE(session.state(), Session::Connected);
+        view.setSession(&session);
+        // Until the session brings a shape, the local arrow.
+        QCOMPARE(view.cursor().shape(), Qt::ArrowCursor);
+
+        QImage beam(16, 24, QImage::Format_ARGB32_Premultiplied);
+        beam.fill(Qt::white);
+        session.pointOnRemote(beam, QPoint(8, 12));
+        QTRY_COMPARE(view.cursor().shape(), Qt::BitmapCursor);
+        QCOMPARE(view.cursor().hotSpot(), QPoint(8, 12));
+        QCOMPARE(view.cursor().pixmap().size(), QSize(16, 24));
+
+        // Hidden while the remote desktop hides it, as while typing.
+        session.showPointerOnRemote(false);
+        QTRY_COMPARE(view.cursor().shape(), Qt::BlankCursor);
+        session.showPointerOnRemote(true);
+        QTRY_COMPARE(view.cursor().shape(), Qt::BitmapCursor);
+
+        // With the shortcuts handed back, the pointer is the local desktop's.
+        view.toggleShortcutsReleased();
+        QCOMPARE(view.cursor().shape(), Qt::ArrowCursor);
+        view.toggleShortcutsReleased();
+        QCOMPARE(view.cursor().shape(), Qt::BitmapCursor);
+
+        // A shape without a picture is the plain arrow again.
+        session.pointOnRemote(QImage(), QPoint());
+        QTRY_COMPARE(view.cursor().shape(), Qt::ArrowCursor);
+        session.showPointerOnRemote(false);
+        QTRY_COMPARE(view.cursor().shape(), Qt::BlankCursor);
+        view.setSession(nullptr);
+        QCOMPARE(view.cursor().shape(), Qt::ArrowCursor);
+    }
+
+    void filesDraggedInGoToTheSession() {
+        QQuickWindow window;
+        window.resize(640, 480);
+        RemoteView view;
+        view.setParentItem(window.contentItem());
+        view.setSize(QSizeF(640, 480));
+        const qreal ratio = window.effectiveDevicePixelRatio();
+        QVERIFY(view.flags() & QQuickItem::ItemAcceptsDrops);
+        FakePlan plan;
+        plan.mac = true;
+        FakeSession mac(plan), other({});
+        for (FakeSession *session : {&mac, &other}) {
+            session->open({});
+            QTRY_COMPARE(session->state(), Session::Connected);
+            QTRY_COMPARE(session->remoteSize(), QSize(64, 48));
+        }
+        // The 64x48 desktop fills the view, so a point of the view is this one of it.
+        auto remote = [&](const QPointF &at) {
+            const QRectF area = RemoteView::fit(view.size(), QSize(64, 48), ratio);
+            return QString("%1 %2").arg(int((at.x() - area.x()) / area.width() * 64)).arg(int((at.y() - area.y()) / area.height() * 48));
+        };
+        QMimeData files, link;
+        files.setUrls({QUrl::fromLocalFile("/tmp/notes.txt"), QUrl("https://example.com/"), QUrl::fromLocalFile("/tmp/photos")});
+        link.setUrls({QUrl("https://example.com/")});
+        auto enter = [&](const QMimeData *data) {
+            QDragEnterEvent event(QPointF(320, 240), Qt::CopyAction, data, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&view, &event);
+            return event.isAccepted();
+        };
+
+        // Only files of this machine, and only for a session that takes them.
+        view.setSession(&other);
+        QVERIFY(!enter(&files));
+        view.setSession(&mac);
+        QVERIFY(!enter(&link));
+        QVERIFY(enter(&files));
+        QTRY_VERIFY(mac.seen().contains(QString("drag %1 %2 /tmp/notes.txt,/tmp/photos").arg(Session::DragEnter).arg(remote({320, 240}))));
+
+        // They are followed, and left where they are dropped.
+        for (const QPointF &at : {QPointF(330, 250), QPointF(400, 300)}) {
+            QDragMoveEvent move(at, Qt::CopyAction, &files, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&view, &move);
+            QVERIFY(move.isAccepted());
+        }
+        QDropEvent drop(QPointF(400, 300), Qt::CopyAction, &files, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&view, &drop);
+        QVERIFY(drop.isAccepted());
+        QTRY_VERIFY(mac.seen().contains(QString("drag %1 %2 /tmp/notes.txt,/tmp/photos").arg(Session::Drop).arg(remote({400, 300}))));
+        // Moves that were not yet sent give way to the latest.
+        QVERIFY(mac.seen().contains(QString("drag %1 %2 ").arg(Session::DragMove).arg(remote({400, 300}))));
+
+        // Taken away again, the session hears that too.
+        QVERIFY(enter(&files));
+        QDragLeaveEvent leave;
+        QCoreApplication::sendEvent(&view, &leave);
+        QTRY_VERIFY(mac.seen().contains(QString("drag %1 0 0 ").arg(Session::DragLeave)));
+        QVERIFY(other.seen().filter("drag").isEmpty());
+    }
+
+    void aHiddenWindowTellsItsSession() {
+        QQuickWindow window;
+        window.resize(320, 240);
+        RemoteView view;
+        view.setParentItem(window.contentItem());
+        FakeSession session({});
+        session.open({});
+        QTRY_COMPARE(session.state(), Session::Connected);
+        // A window not shown yet hides nothing, and neither does none at all.
+        view.setSession(&session);
+        QVERIFY(session.isShown());
+        QCOMPARE(session.drawnWith(), VideoNode::renderer(&window));
+
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QTRY_VERIFY(session.isShown());
+        window.showMinimized();
+        QTRY_VERIFY(!session.isShown());
+        window.showNormal();
+        QTRY_VERIFY(session.isShown());
+        window.hide();
+        QTRY_VERIFY(!session.isShown());
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QTRY_VERIFY(session.isShown());
+        view.setParentItem(nullptr);
+        QVERIFY(session.isShown());
+    }
+
+    void aMacsVideoIsDrawnFromItsFrames_data() {
+        QTest::addColumn<int>("chroma");
+        QTest::newRow("4:2:0") << 420;
+        QTest::newRow("4:4:4") << 444;
+    }
+
+    void aMacsVideoIsDrawnFromItsFrames() {
+        QFETCH(int, chroma);
+        const HevcPicture picture = encodeHevcPicture(320, 240, chroma == 420 ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_YUV444P);
+        if (picture.unit.isEmpty())
+            QSKIP("this FFmpeg has no libx265 to make a picture with");
+
+        // The view under a bar and a translucent patch, as the session's
+        // window has them: what is drawn after the video must still be right.
+        QQuickView window;
+        QQmlComponent component(window.engine());
+        component.setData("import QtQuick\nimport Jemmina\n"
+                          "Item {\n"
+                          "    RemoteView { objectName: \"view\"; anchors.fill: parent }\n"
+                          "    Rectangle { width: 100; height: 40; color: \"#00ff00\" }\n"
+                          "    Rectangle { x: 200; width: 100; height: 40; color: \"white\"; opacity: 0.5 }\n"
+                          "}\n",
+                          QUrl());
+        QScopedPointer<QQuickItem> root(qobject_cast<QQuickItem *>(component.create()));
+        QVERIFY2(root, qPrintable(component.errorString()));
+        root->setParentItem(window.contentItem());
+        root->setSize(QSizeF(640, 480));
+        window.setColor(Qt::black);
+        window.resize(640, 480);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto *view = qobject_cast<RemoteView *>(item(root.data(), "view"));
+        QVERIFY(view);
+
+        FakeSession session({});
+        session.open({});
+        QTRY_COMPARE(session.state(), Session::Connected);
+        view->setSession(&session);
+        const Session::Renderer renderer = VideoNode::renderer(&window);
+        QCOMPARE(session.drawnWith(), renderer);
+
+        // Decoded on the GPU the window draws with where that takes its
+        // frames, then on the CPU: drawn from DMA-BUFs, then from planes.
+        for (const bool vaapi : {true, false}) {
+            if (vaapi && !renderer.dmaBuf)
+                continue;
+            AppleHPDecoder *decoder = applehp_decoder_create_with_device(
+                APPLEHP_CODEC_HEVC, chroma == 420 ? 1 : 3, 0, reinterpret_cast<const uint8_t *>(picture.parameterSets.constData()),
+                int(picture.parameterSets.size()), 0, vaapi, renderer.renderNode.isEmpty() ? nullptr : renderer.renderNode.constData());
+            QVERIFY(decoder);
+            AppleHPFrame decoded;
+            QCOMPARE(applehp_decoder_decode(decoder, reinterpret_cast<const uint8_t *>(picture.unit.constData()),
+                                            int(picture.unit.size()), &decoded),
+                     APPLEHP_DECODE_OK);
+            const auto feedback = std::make_shared<VideoFrame::Feedback>();
+            const auto frame = std::make_shared<VideoFrame>(decoded, feedback);
+            applehp_decoder_destroy(decoder);
+            QCOMPARE(QSize(decoded.width, decoded.height), QSize(320, 240));
+            QVERIFY(decoded.hw_frame);
+            QVERIFY(!decoded.rgba);
+            if (!decoded.is_hw) {
+                // The planes as decoded: at the top, Y of red on the left and
+                // of blue on the right, and V of red on the left.
+                QCOMPARE(decoded.chroma_format, chroma);
+                QVERIFY(decoded.strides[0] >= 320 && decoded.strides[1] >= (chroma == 420 ? 160 : 320));
+                QVERIFY(qAbs(decoded.planes[0][60 * decoded.strides[0] + 80] - 63) <= 3);
+                QVERIFY(qAbs(decoded.planes[0][60 * decoded.strides[0] + 240] - 32) <= 3);
+                QVERIFY(qAbs(decoded.planes[2][30 * decoded.strides[2] + 40] - 240) <= 3);
+            }
+
+            session.show(frame);
+            QTRY_COMPARE(session.remoteSize(), QSize(320, 240));
+            QVERIFY(session.frame().isNull());
+            if (!renderer.openGl)
+                continue;
+            const QSharedPointer<QQuickItemGrabResult> grab = root->grabToImage();
+            QVERIFY(grab);
+            QTRY_VERIFY(!grab->image().isNull());
+            const QImage shot = grab->image();
+            // Without OpenGL the frame is left alone; with it, it is on screen.
+            if (decoded.is_hw && feedback->failure == VideoFrame::Feedback::Import) {
+                qInfo("the GPU's frames could not be imported here; the session would decode on the CPU");
+                continue;
+            }
+            QCOMPARE(feedback->failure.load(), int(VideoFrame::Feedback::Works));
+            const qreal scale = shot.width() / root->width();
+            auto near = [&](int x, int y, const QColor &wanted) {
+                const QColor got = shot.pixelColor(int(x * scale), int(y * scale));
+                const bool is = qAbs(got.red() - wanted.red()) <= 12 && qAbs(got.green() - wanted.green()) <= 12
+                                && qAbs(got.blue() - wanted.blue()) <= 12;
+                if (!is)
+                    qWarning() << "at" << x << y << "is" << got << "and not" << wanted;
+                return is;
+            };
+            qInfo("drawn from %s, on %s", decoded.is_hw ? "the GPU's own buffers" : "planes decoded on the CPU",
+                  renderer.renderNode.constData());
+            // The picture the right way up and round, twice its size.
+            QVERIFY(near(160, 150, QColor(255, 0, 0)));
+            QVERIFY(near(480, 150, QColor(0, 0, 255)));
+            QVERIFY(near(160, 400, QColor(0, 0, 255)));
+            QVERIFY(near(480, 400, QColor(255, 0, 0)));
+            // And what lies over it: the bar, and the patch half through.
+            QVERIFY(near(50, 20, QColor(0, 255, 0)));
+            QVERIFY(near(250, 20, QColor(255, 128, 128)));
+        }
+        view->setSession(nullptr);
+    }
+
+    void soundWaitingToBePlayedIsKeptShort() {
+        // At 48 kHz: 80 ms are 3840 frames, 30 ms are 1440.
+        AudioPlayer::Ring ring(48000);
+        std::vector<float> frames(480 * 2), played(480 * 2);
+        float next = 1;
+        auto write = [&](int packets) {
+            for (int packet = 0; packet < packets; ++packet) {
+                for (int i = 0; i < 480; ++i)
+                    frames[size_t(i) * 2] = frames[size_t(i) * 2 + 1] = next++;
+                ring.write(frames.data(), 480);
+            }
+        };
+        // Nothing plays until 30 ms wait, so that packets arriving unevenly
+        // leave no gaps; then what is there plays in order.
+        write(2);
+        ring.read(played.data(), 480);
+        QCOMPARE(played[0], 0.0f);
+        QCOMPARE(ring.waiting(), 960);
+        write(1);
+        ring.read(played.data(), 480);
+        QCOMPARE(played[0], 1.0f);
+        QCOMPARE(played[959], 480.0f);
+        ring.read(played.data(), 480);
+        ring.read(played.data(), 480);
+        QCOMPARE(played[0], 961.0f);
+        QCOMPARE(ring.waiting(), 0);
+        // Run dry, it is silent until 30 ms wait again; cleared on sleep, stale
+        // fragments never play ahead of the next sound.
+        ring.read(played.data(), 480);
+        QCOMPARE(played[0], 0.0f);
+        write(2);
+        QCOMPARE(ring.waiting(), 960);
+        ring.clear();
+        QCOMPARE(ring.waiting(), 0);
+        write(1);
+        ring.read(played.data(), 480);
+        QCOMPARE(played[0], 0.0f);
+        QCOMPARE(ring.waiting(), 480);
+
+        // Up to 80 ms may wait; past that, as after a stall, only the newest
+        // 30 ms are kept, so the sound never falls behind the picture.
+        write(7);
+        ring.read(played.data(), 480);
+        QCOMPARE(played[0], 2401.0f);
+        QCOMPARE(ring.waiting(), 3360);
+        write(2);
+        QCOMPARE(ring.waiting(), 4320);
+        ring.read(played.data(), 480);
+        QCOMPARE(played[0], next - 1440);
+        QCOMPARE(ring.waiting(), 960);
+        // More than fits (a quarter of a second) is dropped as it arrives.
+        write(40);
+        QCOMPARE(ring.waiting(), 12000);
+    }
+
+    void soundIsLeftOutWithoutPipeWire() {
+        // No daemon listens under this name, as on a machine without sound.
+        const QByteArray remote = qgetenv("PIPEWIRE_REMOTE");
+        qputenv("PIPEWIRE_REMOTE", "jemmina-tests-none");
+        // The cookie a Mac sends: AAC-ELD's configuration in its descriptors.
+        const QByteArray cookie = QByteArray::fromHex("0318000100" "041340150018000000000000000000" "0504f8e65000");
+        AudioPlayer player;
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("PipeWire could not be reached"));
+        player.setFormat(0x61616365, 48000, reinterpret_cast<const uchar *>(cookie.constData()), int(cookie.size()));
+        player.play(reinterpret_cast<const uchar *>("\x00\x01\x02\x03"), 4);
+        // A format that is not AAC-ELD is not played either.
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("a format that is not played"));
+        player.setFormat(0x6c70636d, 48000, reinterpret_cast<const uchar *>(cookie.constData()), int(cookie.size()));
+        player.play(reinterpret_cast<const uchar *>("\x00\x01\x02\x03"), 4);
+        if (remote.isNull())
+            qunsetenv("PIPEWIRE_REMOTE");
+        else
+            qputenv("PIPEWIRE_REMOTE", remote);
     }
 
     void theFrameIsFittedToTheView() {
