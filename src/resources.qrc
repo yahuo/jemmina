@@ -1,6 +1,7 @@
 <RCC>
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
+        <file alias="AppsDialog.qml">AppsDialog.qml</file>
         <file alias="Card.qml">Card.qml</file>
         <file alias="CardButton.qml">CardButton.qml</file>
         <file alias="ConnectionRow.qml">ConnectionRow.qml</file>
