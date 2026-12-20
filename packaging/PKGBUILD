@@ -1,6 +1,6 @@
 # Maintainer: yahuo <yahuoking@gmail.com>
 pkgname=jemmina
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 _applehp_commit=342defb
 pkgdesc='Remote desktop client for Macs, Windows PCs, Omarchy machines and VNC servers'
@@ -24,14 +24,14 @@ depends=(
 )
 makedepends=('cmake' 'go' 'rust' 'wayland-protocols')
 optdepends=(
-  "openssh: connecting to Omarchy machines, and starting a Mac's applications"
+  'openssh: connecting to Omarchy machines'
   'ttf-jetbrains-mono-nerd: protocol icons in the connection list'
 )
 source=(
   "$pkgname-$pkgver.tar.gz::https://github.com/yahuo/jemmina/archive/refs/tags/v$pkgver.tar.gz"
   "remmina-plugin-applehp-$_applehp_commit.tar.gz::https://github.com/yahuo/remmina-plugin-applehp/archive/$_applehp_commit.tar.gz"
 )
-sha256sums=('f5e90b78d738b6cd78f6c8f03cf4f1c3f749b2adaff51f089c07403c2a47a057'
+sha256sums=('b4a631bc1f964881b438768ecb55fc8c4fe81f05fa3ebb67a161616a77da6566'
             '6519b97c3a10cec22796dca06d69671d89bf2ff847ec5e5fb2a4a41d121ea709')
 
 prepare() {
