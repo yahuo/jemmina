@@ -37,9 +37,6 @@ public:
 
     void open();
     void requestActivate();
-    // Has the Mac bring an application up: now when its desktop is up, and
-    // else once it is.
-    void openApp(const QString &bundleId);
 
     Q_INVOKABLE void retry();
     // `reason` says, in the log, what closed it.
@@ -60,7 +57,6 @@ signals:
 private:
     void start(const QString &password);
     void sessionStateChanged();
-    void bringAppUp();
     void sendViewport();
     void localClipboardChanged();
     void remoteClipboardChanged(const QString &text);
@@ -87,8 +83,6 @@ private:
     QString m_typedUsername;
     QString m_typedPassword;
     bool m_remember = false;
-    // The application the Mac is yet to bring up, by its bundle id.
-    QString m_app;
     QSize m_viewport;
     qreal m_scale = 1;
     QTimer m_viewportSettled;
