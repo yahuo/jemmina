@@ -9,7 +9,6 @@
 #include <QPointer>
 
 #include "log.h"
-#include "macapps.h"
 
 namespace {
 
@@ -70,12 +69,6 @@ void SessionController::open() {
 
 void SessionController::requestActivate() {
     emit activateRequested();
-}
-
-void SessionController::openApp(const QString &bundleId) {
-    m_app = bundleId;
-    if (m_session && m_session->state() == Session::Connected)
-        bringAppUp();
 }
 
 void SessionController::retry() {
@@ -160,7 +153,6 @@ void SessionController::sessionStateChanged() {
         // The window may have settled on its size while this was connecting.
         sendViewport();
         localClipboardChanged();
-        bringAppUp();
     } else if (m_session->state() == Session::Closed) {
         setQuestion({});
         m_skipSavedPassword = m_session->authFailed();
@@ -168,44 +160,6 @@ void SessionController::sessionStateChanged() {
         if (m_session->error().isEmpty())
             closeSession("the session ended without an error");
     }
-}
-
-// The Mac is told over ssh, beside the session. When that fails the desktop
-// stays up as it is, and the log says why. A window that comes up smaller
-// than the Mac's display, which is as large as this window, is made to fill
-// it: with the keys macOS has for that, Fn Control F, typed in the session.
-void SessionController::bringAppUp() {
-    if (m_app.isEmpty())
-        return;
-    const QString tag = sessionLogTag(m_sessionId, m_protocol), app = m_app;
-    m_app.clear();
-    // ssh goes where the connection says now, which is no longer where this
-    // desktop was opened once its sign-in has changed, and no Mac at all
-    // once its protocol has.
-    const auto *connection = m_connections->find(m_sessionId);
-    if (!connection || connection->protocol != "applehp" || connection->loginRevision != m_loginRevision) {
-        qCWarning(lcSession).noquote() << tag << "the Mac was not asked to bring up" << app
-                                       << "because the connection was removed or changed";
-        return;
-    }
-    const QPointer<Session> session = m_session;
-    MacApps::open(*connection, app, this, [this, session, tag, app](const QString &problem, bool small) {
-        if (!problem.isEmpty()) {
-            qCWarning(lcSession).noquote() << tag << "the Mac did not bring up" << app << "because:" << problem;
-            return;
-        }
-        // The desktop the application came up on, and still up.
-        const bool fills = small && session && session == m_session && session->state() == Session::Connected;
-        qCInfo(lcSession).noquote() << tag << "the Mac brought up" << app << (fills ? "and is told to fill its window" : "");
-        if (!fills)
-            return;
-        // Fn, Control and F, by the keycodes XKB has for them.
-        static const quint32 keys[] = {472, 37, 41};
-        for (const quint32 key : keys)
-            session->key(key, 0, true);
-        for (int i = 2; i >= 0; --i)
-            session->key(keys[i], 0, false);
-    });
 }
 
 void SessionController::localClipboardChanged() {

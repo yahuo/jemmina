@@ -12,7 +12,6 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
-#include <cstdio>
 
 #include "backend.h"
 #include "remoteview.h"
@@ -29,15 +28,6 @@ int main(int argc, char *argv[]) {
     app.setApplicationName("jemmina");
     app.setApplicationVersion("0.3.0");
 
-    // `jemmina --connect <id>` opens that connection in place of the list, and
-    // with `--app <bundle id>` has that Mac bring the application up: what the
-    // launcher of a Mac's application runs.
-    const Backend::Launch launch = Backend::launchFor(app.arguments());
-    if (!launch.problem.isEmpty()) {
-        fprintf(stderr, "jemmina: %s\n", qPrintable(launch.problem));
-        return 1;
-    }
-
     // Matches the window to jemmina.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers
     // a run from build/, and needs qt6-svg's icon engine.
@@ -45,8 +35,7 @@ int main(int argc, char *argv[]) {
     app.setWindowIcon(QIcon::fromTheme("jemmina", QIcon(":/jemmina.svg")));
 
     // One Jemmina per user: they would each keep, and write over, the same
-    // connections. A second start hands the running one what it was started
-    // for (a connection to open, or nothing, which brings its list forward)
+    // connections. A second start brings the running one's window forward
     // and quits; a socket left by a crash is taken over. The offscreen look
     // run (below) is a separate check and leaves a running Jemmina alone.
     const bool look = qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT");
@@ -56,8 +45,6 @@ int main(int argc, char *argv[]) {
         QLocalSocket running;
         running.connectToServer(socketName);
         if (running.waitForConnected(500)) {
-            running.write(launch.message());
-            running.waitForBytesWritten(500);
             running.disconnectFromServer();
             return 0;
         }
@@ -81,28 +68,13 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
-    // The list stays out of the way of a connection asked for by name: its
-    // window is the only one, and closing it quits.
-    if (!launch.connection.isEmpty())
-        engine.setInitialProperties({{"visible", false}});
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
-    if (!launch.connection.isEmpty() && !backend.open(launch.connection, launch.app)) {
-        fprintf(stderr, "jemmina: there is no connection %s%s\n", qPrintable(launch.connection),
-                launch.app.isEmpty() ? "" : " to a Mac");
-        return 1;
-    }
 
-    // What another start was started for arrives before it hangs up.
-    const auto heard = [&engine, &backend](QLocalSocket *other) {
-        other->deleteLater();
-        const Backend::Launch asked = Backend::Launch::fromMessage(other->readAll());
-        if (!asked.connection.isEmpty()) {
-            if (asked.problem.isEmpty())
-                backend.open(asked.connection, asked.app);
-            return;
-        }
+    QObject::connect(&instance, &QLocalServer::newConnection, &app, [&instance, &engine] {
+        while (QLocalSocket *other = instance.nextPendingConnection())
+            other->deleteLater();
         if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
             if (window->visibility() == QWindow::Minimized)
                 window->showNormal();
@@ -110,14 +82,6 @@ int main(int argc, char *argv[]) {
                 window->show();
             window->raise();
             window->requestActivate();
-        }
-    };
-    QObject::connect(&instance, &QLocalServer::newConnection, &app, [&instance, heard] {
-        while (QLocalSocket *other = instance.nextPendingConnection()) {
-            if (other->state() == QLocalSocket::UnconnectedState)
-                heard(other);
-            else
-                QObject::connect(other, &QLocalSocket::disconnected, other, [other, heard] { heard(other); });
         }
     });
 

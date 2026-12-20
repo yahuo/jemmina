@@ -21,9 +21,7 @@ ApplicationWindow {
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     readonly property color dim: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.6)
-    readonly property bool dialogOpen: editor.opened || removal.opened || help.opened || apps.opened
-    // Only a Mac has applications to put in the app launcher.
-    readonly property bool macSelected: list.currentItem !== null && list.currentItem.protocol === "applehp"
+    readonly property bool dialogOpen: editor.opened || removal.opened || help.opened
     // Single keys are the list's while nothing is being typed.
     property bool searching: false
     readonly property bool listKeys: !dialogOpen && !search.activeFocus
@@ -91,7 +89,6 @@ ApplicationWindow {
     Shortcut { sequence: "N"; enabled: win.listKeys; onActivated: editor.edit("") }
     Shortcut { sequence: "E"; enabled: win.listKeys && list.count > 0; onActivated: editor.edit(win.currentId()) }
     Shortcut { sequence: "D"; enabled: win.listKeys && list.count > 0; onActivated: removal.open() }
-    Shortcut { sequence: "A"; enabled: win.listKeys && win.macSelected; onActivated: apps.pick(win.currentId()) }
     Shortcut { sequence: "/"; enabled: win.listKeys; onActivated: win.openSearch() }
     Shortcut { sequence: "Escape"; enabled: win.listKeys && win.searching; onActivated: win.closeSearch() }
     Shortcut { sequence: "Up"; enabled: win.listKeys; onActivated: list.decrementCurrentIndex() }
@@ -224,7 +221,7 @@ ApplicationWindow {
                     { keys: "D", action: qsTr("Delete") },
                     { keys: "/", action: qsTr("Search") },
                     { keys: "?", action: qsTr("Shortcuts") }
-                ].concat(win.macSelected ? [{ keys: "A", action: qsTr("Apps") }] : [])
+                ]
             }
         }
     }
@@ -237,11 +234,6 @@ ApplicationWindow {
             win.searching = false
             list.currentIndex = backend.connections.rowOf(id)
         }
-    }
-
-    AppsDialog {
-        id: apps
-        objectName: "apps"
     }
 
     Card {
@@ -318,7 +310,6 @@ ApplicationWindow {
                     { keys: "N", action: qsTr("Add a connection") },
                     { keys: "E", action: qsTr("Edit the connection") },
                     { keys: "D", action: qsTr("Delete the connection") },
-                    { keys: "A", action: qsTr("Put an application of a Mac in the app launcher") },
                     { keys: "/", action: qsTr("Search the connections") },
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },
                     { keys: "Q", action: qsTr("Quit") },
