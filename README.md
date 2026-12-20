@@ -37,11 +37,16 @@ SigLevel = Optional TrustAll
 Server = https://github.com/yahuo/jemmina/releases/latest/download
 ```
 
-Then install it; later versions come with the usual `pacman -Syu`:
+Then bring the system up to date, which also fetches the new repository's
+list, and install it:
 
 ```
-sudo pacman -Syu jemmina
+omarchy update
+omarchy pkg add jemmina
 ```
+
+Later versions come with `omarchy update`. Omarchy turns a direct
+`pacman -Syu` down; on plain Arch, `sudo pacman -Syu jemmina` does both.
 
 To build the package yourself, `packaging/PKGBUILD` builds the latest
 release; `makepkg -s` installs what the build needs, Go and Rust among them:
