@@ -58,4 +58,13 @@ jobs:
           tag="v$pkgver"
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 ||
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$tag" --notes ""
-          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber repo/*
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber repo/* packaging/PKGBUILD
+
+      - name: Publish to the r12a repository
+        # The tap builds the PKGBUILD attached above and adds it to the shared repository.
+        env:
+          GH_TOKEN: ${{ secrets.TAP_DISPATCH_TOKEN }}
+        run: |
+          source packaging/PKGBUILD
+          gh workflow run publish-pacman.yml --repo ssdev-labs/homebrew-tap \
+            -f repo="$GITHUB_REPOSITORY" -f tag="v$pkgver"
