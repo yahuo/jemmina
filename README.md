@@ -29,13 +29,15 @@ you connect to, in the desktop's own theme, language and corners.
 
 ## Install
 
-Add the repository to `/etc/pacman.conf` (the packages are not signed):
+Add the r12a repository to `/etc/pacman.conf` (the packages are not signed):
 
 ```
-[jemmina]
+[r12a]
 SigLevel = Optional TrustAll
-Server = https://github.com/yahuo/jemmina/releases/latest/download
+Server = https://github.com/ssdev-labs/homebrew-tap/releases/download/pacman
 ```
+
+If you added the older `[jemmina]` repository, replace it with this one.
 
 Then bring the system up to date, which also fetches the new repository's
 list, and install it:
