@@ -524,6 +524,48 @@ final class JemminaLogicTests: XCTestCase {
         XCTAssertFalse(sm.isLocked(evdev: KeyMap.evdevLeftCtrl))
     }
 
+    // MARK: - Shortcut Keyboard
+
+    private func keyLog(_ modifiers: [UInt32], _ key: UInt32?, held: Set<UInt32> = []) -> [String] {
+        KeyTransition.chord(modifiers: modifiers, key: key, held: held).map {
+            "\($0.evdev)\($0.down ? "+" : "-")\($0.shifted ? "s" : "")"
+        }
+    }
+
+    func testChordPressesModifiersAroundKey() {
+        let meta = KeyMap.evdevLeftMeta
+        let shift = KeyMap.evdevLeftShift
+        let tab = KeyMap.evdevTab
+        XCTAssertEqual(keyLog([meta, shift], tab), ["125+", "42+", "15+s", "15-s", "42-", "125-"])
+        // A modifier alone still reaches the remote (Start menu).
+        XCTAssertEqual(keyLog([meta], nil), ["125+", "125-"])
+        // A one-shot that repeats a modifier of the shortcut is pressed once.
+        XCTAssertEqual(keyLog([meta, meta], tab), ["125+", "15+", "15-", "125-"])
+    }
+
+    func testChordLeavesHeldModifiersDown() {
+        let ctrl = KeyMap.evdevLeftCtrl
+        let shift = KeyMap.evdevLeftShift
+        XCTAssertEqual(keyLog([ctrl], KeyMap.evdevC, held: [ctrl]), ["46+", "46-"])
+        XCTAssertEqual(keyLog([shift], KeyMap.evdev1, held: [KeyMap.evdevRightShift]), ["2+s", "2-s"])
+    }
+
+    func testEveryShortcutKeyMapsOnItsRemote() {
+        for system in RemoteSystem.allCases {
+            let (main, trailing) = RemoteShortcut.shortcuts(for: system)
+            for shortcut in main + [trailing] {
+                XCTAssertNotNil(UIImage(systemName: shortcut.systemImage), shortcut.systemImage)
+                guard case let .chord(modifiers, key) = shortcut.action else {
+                    XCTAssertEqual(system, .windows)
+                    continue
+                }
+                for evdev in modifiers + [key].compactMap({ $0 }) where system == .windows || system == .linux {
+                    XCTAssertNotEqual(KeyMap.evdevToRdpScancode(evdev), 0, shortcut.title)
+                }
+            }
+        }
+    }
+
     // MARK: - Reusable Saved Credentials
 
     func testSavedCredentialReuseUpdateCoWAndDetachOnDelete() throws {

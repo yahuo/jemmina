@@ -1,20 +1,19 @@
 import UIKit
 
 /// Keyboard accessory bar providing Esc, Tab, sticky modifiers (Ctrl/Alt/Cmd/Shift),
-/// arrow keys, clipboard send, and keyboard dismiss.
+/// arrow keys, clipboard send, and the switch to the shortcut keyboard.
 final class InputAccessoryBar: UIInputView {
     var onSpecialKey: ((UInt32) -> Void)?
     var onModifierTap: ((StickyModifier) -> Void)?
-    var onSendCtrlAltDel: (() -> Void)?
     var onSendClipboard: (() -> Void)?
-    var onDismissKeyboard: (() -> Void)?
+    var onShowShortcutKeyboard: (() -> Void)?
 
     private var modifierButtons: [StickyModifier: UIButton] = [:]
 
-    init(superLabel: String, showCtrlAltDel: Bool = false) {
+    init(superLabel: String) {
         super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 46), inputViewStyle: .keyboard)
         allowsSelfSizing = true
-        setupViews(superLabel: superLabel, showCtrlAltDel: showCtrlAltDel)
+        setupViews(superLabel: superLabel)
     }
 
     required init?(coder: NSCoder) {
@@ -44,7 +43,17 @@ final class InputAccessoryBar: UIInputView {
         }
     }
 
-    private func setupViews(superLabel: String, showCtrlAltDel: Bool) {
+    private func setupViews(superLabel: String) {
+        // Outside the scroll view, so it stays visible in portrait.
+        let shortcutsBtn = makeButton(
+            systemImage: "command",
+            width: 40,
+            accessibilityLabel: "Shortcut Keyboard"
+        ) { [weak self] in
+            self?.onShowShortcutKeyboard?()
+        }
+        addSubview(shortcutsBtn)
+
         let scroll = UIScrollView()
         scroll.showsHorizontalScrollIndicator = false
         scroll.contentInsetAdjustmentBehavior = .never
@@ -69,7 +78,9 @@ final class InputAccessoryBar: UIInputView {
 
         NSLayoutConstraint.activate([
             scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: shortcutsBtn.leadingAnchor, constant: -6),
+            shortcutsBtn.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            shortcutsBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
             scroll.topAnchor.constraint(equalTo: topAnchor),
             scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
 
@@ -105,26 +116,10 @@ final class InputAccessoryBar: UIInputView {
         stack.addArrangedSubview(makeKeyButton(systemImage: "arrow.down", accessibilityLabel: "Down", evdev: KeyMap.evdevDown))
         stack.addArrangedSubview(makeKeyButton(systemImage: "arrow.right", accessibilityLabel: "Right", evdev: KeyMap.evdevRight))
 
-        if showCtrlAltDel {
-            let cadBtn = makeButton(title: "Ctrl+Alt+Del") { [weak self] in
-                self?.onSendCtrlAltDel?()
-            }
-            stack.addArrangedSubview(cadBtn)
-        }
-
         let pasteBtn = makeButton(systemImage: "doc.on.clipboard", width: 38, accessibilityLabel: "Send Clipboard") { [weak self] in
             self?.onSendClipboard?()
         }
         stack.addArrangedSubview(pasteBtn)
-
-        let dismissBtn = makeButton(
-            systemImage: "keyboard.chevron.compact.down",
-            width: 40,
-            accessibilityLabel: "Dismiss Keyboard"
-        ) { [weak self] in
-            self?.onDismissKeyboard?()
-        }
-        stack.addArrangedSubview(dismissBtn)
     }
 
     private func makeKeyButton(title: String, evdev: UInt32) -> UIButton {
