@@ -1,10 +1,6 @@
 {
   "%1 presents a certificate that no authority vouches for. Trust it if its fingerprint is the one you expect.": "%1 viser et certifikat, som ingen myndighed står inde for. Stol på det, hvis fingeraftrykket er det, du forventer.",
   "%1 presents a different certificate than the one trusted before. Someone may be intercepting the connection.": "%1 viser et andet certifikat end det, der tidligere blev godkendt. Nogen opsnapper måske forbindelsen.",
-  "%Ln connections": {
-    "one": "%Ln forbindelse",
-    "other": "%Ln forbindelser"
-  },
   "A host, or a name from ~/.ssh/config": "En vært eller et navn fra ~/.ssh/config",
   "A host, or host:port": "En vært eller vært:port",
   "Add a connection": "Tilføj en forbindelse",

@@ -1,10 +1,6 @@
 {
   "%1 presents a certificate that no authority vouches for. Trust it if its fingerprint is the one you expect.": "%1 presents a certificate that no authority vouches for. Trust it if its fingerprint is the one you expect.",
   "%1 presents a different certificate than the one trusted before. Someone may be intercepting the connection.": "%1 presents a different certificate than the one trusted before. Someone may be intercepting the connection.",
-  "%Ln connections": {
-    "one": "%Ln connection",
-    "other": "%Ln connections"
-  },
   "A host, or a name from ~/.ssh/config": "A host, or a name from ~/.ssh/config",
   "A host, or host:port": "A host, or host:port",
   "Add a connection": "Add a connection",

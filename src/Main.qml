@@ -136,41 +136,27 @@ ApplicationWindow {
             width: Math.min(parent.width - 48, 1000)
             spacing: 16
 
-            RowLayout {
+            Field {
+                id: search
+                objectName: "search"
+                visible: win.searching
                 Layout.fillWidth: true
-                visible: win.searching || backend.connections.total > 0
-                spacing: 16
-
-                Field {
-                    id: search
-                    objectName: "search"
-                    visible: win.searching
-                    Layout.fillWidth: true
-                    Layout.maximumWidth: 360
-                    placeholderText: qsTr("Search")
-                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                    onTextChanged: {
-                        backend.connections.filter = text
-                        list.currentIndex = list.count > 0 ? 0 : -1
-                    }
-                    onActiveFocusChanged: {
-                        if (!activeFocus && text === "")
-                            win.searching = false
-                    }
-                    // Enter opens what the search found; Escape
-                    // gives the search up and returns to the list.
-                    onAccepted: win.openCurrent()
-                    Keys.onEscapePressed: win.closeSearch()
-                    Keys.onDownPressed: text === "" ? win.closeSearch() : list.forceActiveFocus()
+                Layout.maximumWidth: 360
+                placeholderText: qsTr("Search")
+                inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                onTextChanged: {
+                    backend.connections.filter = text
+                    list.currentIndex = list.count > 0 ? 0 : -1
                 }
-                Item { Layout.fillWidth: true }
-                Label {
-                    objectName: "count"
-                    visible: backend.connections.total > 0
-                    text: qsTr("%Ln connections", "", backend.connections.count)
-                    color: win.dim
-                    font.pixelSize: 12
+                onActiveFocusChanged: {
+                    if (!activeFocus && text === "")
+                        win.searching = false
                 }
+                // Enter opens what the search found; Escape
+                // gives the search up and returns to the list.
+                onAccepted: win.openCurrent()
+                Keys.onEscapePressed: win.closeSearch()
+                Keys.onDownPressed: text === "" ? win.closeSearch() : list.forceActiveFocus()
             }
 
             GridView {
