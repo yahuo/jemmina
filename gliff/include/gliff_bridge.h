@@ -79,6 +79,63 @@ typedef struct GliffCallbacks {
 } GliffCallbacks;
 
 /*
+ * Verify the remote SSH server's host key before authentication.
+ * `key_type` is the SSH key algorithm (e.g. "ssh-ed25519") and
+ * `fingerprint_sha256` is the OpenSSH SHA-256 fingerprint ("SHA256:...").
+ * Return non-zero to accept, or 0 to reject and abort the connection.
+ */
+typedef int32_t (*gliff_host_key_cb)(
+    void *userdata,
+    const char *host,
+    uint16_t port,
+    const char *key_type,
+    const char *fingerprint_sha256
+);
+
+typedef struct GliffEmbeddedSshConfig {
+    const char *host;
+    uint16_t port; /* 0 defaults to 22 */
+    const char *username;
+    const char *private_key_pem; /* optional OpenSSH / PKCS#8 private key PEM */
+    const char *passphrase;      /* optional passphrase for encrypted private_key_pem */
+    const char *password;        /* optional SSH password */
+    const char *server_bin;      /* optional, defaults to "gliff-server" */
+    const char *keymap;          /* optional XKB keymap */
+    int32_t single_420_only;     /* non-zero advertises Single420 chroma only */
+    gliff_host_key_cb on_host_key;
+} GliffEmbeddedSshConfig;
+
+/*
+ * Start a gliff client session over an embedded SSH client (requires the
+ * `embedded-ssh` Cargo feature; intended for sandboxed platforms like iOS).
+ * `on_host_key` must be non-NULL. At least one of `private_key_pem` or
+ * `password` must be non-empty.
+ * Returns a non-zero session handle on success, or 0 with `err_buf` populated.
+ */
+uint64_t gliff_session_create_embedded_ssh(
+    const GliffEmbeddedSshConfig *config,
+    GliffCallbacks callbacks,
+    char *err_buf,
+    int32_t err_buf_len
+);
+
+/*
+ * Generate a new Ed25519 SSH key pair in OpenSSH format (requires `embedded-ssh`).
+ * Writes NUL-terminated PEM private key into `private_key_buf` and NUL-terminated
+ * OpenSSH public key line into `public_key_buf`.
+ * Returns 0 on success, or non-zero with `err_buf` populated.
+ */
+int32_t gliff_generate_ed25519_key(
+    const char *comment,
+    char *private_key_buf,
+    int32_t private_key_buf_len,
+    char *public_key_buf,
+    int32_t public_key_buf_len,
+    char *err_buf,
+    int32_t err_buf_len
+);
+
+/*
  * Start a gliff client session over SSH, running `<server_bin> --stdio --output auto`
  * on `destination` (`host` or `user@host`). `server_bin` defaults to `"gliff-server"`
  * when NULL or empty; `keymap` may be NULL or empty to use the server's default.
