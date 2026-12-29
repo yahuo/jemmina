@@ -547,6 +547,8 @@ struct SessionView: View {
                 .lineLimit(1)
 
             Button {
+                // Only this button hides the keyboard, so it must not slide away.
+                autoHideTask?.cancel()
                 controller.canvasView?.toggleKeyboard()
             } label: {
                 Image(systemName: "keyboard")
@@ -743,6 +745,8 @@ private struct RemoteCanvasRepresentable: UIViewRepresentable {
     func updateUIView(_ uiView: RemoteCanvasView, context: Context) {
         _ = controller.sessionGeneration
         uiView.updateSession(controller.session)
+        // Known once connected; the state change brings us here.
+        uiView.remoteSystem = controller.session.remoteSystem
         uiView.pointerInputMode = pointerInputMode
         uiView.pixelAlignedVideoFrame = pixelAlignedVideoFrame
         controller.attachCanvas(uiView)

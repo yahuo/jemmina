@@ -19,10 +19,17 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private let cursorLayer = CALayer()
     private let defaultArrowImage: CGImage?
     private let accessoryBar: InputAccessoryBar
+    private let shortcutKeyboard: ShortcutKeyboardView
+    private var showsShortcutKeyboard = true
 
     var onZoomScaleChanged: ((CGFloat) -> Void)?
     var onToggleToolbar: (() -> Void)?
     var onSendClipboard: (() -> Void)?
+
+    var remoteSystem: RemoteSystem {
+        get { shortcutKeyboard.system }
+        set { shortcutKeyboard.system = newValue }
+    }
 
     var pointerInputMode: PointerInputMode = .directTouch {
         didSet {
@@ -142,10 +149,8 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         case .windows: superLabel = "Win"
         case .omarchy: superLabel = "Super"
         }
-        self.accessoryBar = InputAccessoryBar(
-            superLabel: superLabel,
-            showCtrlAltDel: session.kind == .windows
-        )
+        self.accessoryBar = InputAccessoryBar(superLabel: superLabel)
+        self.shortcutKeyboard = ShortcutKeyboardView(system: session.remoteSystem)
         super.init(frame: .zero)
         backgroundColor = .black
         isMultipleTouchEnabled = true
@@ -232,20 +237,31 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         }
     }
 
+    /// Always opens on the shortcut keyboard; a key on each keyboard switches to the other.
     func toggleKeyboard() {
         if isFirstResponder {
             resignFirstResponder()
         } else {
+            showsShortcutKeyboard = true
             becomeFirstResponder()
         }
     }
 
-    func releaseAllInputs() {
+    private func switchKeyboard(toShortcuts: Bool) {
+        showsShortcutKeyboard = toShortcuts
+        reloadInputViews()
+    }
+
+    private func resetStickyModifiers() {
         let lockedToRelease = stickyModifiers.resetAll()
         accessoryBar.updateStickyStates(stickyModifiers)
-        for evdev in lockedToRelease {
+        for evdev in lockedToRelease where !activeHardwareKeys.contains(evdev) {
             session.sendKey(evdev: evdev, down: false, shifted: false)
         }
+    }
+
+    func releaseAllInputs() {
+        resetStickyModifiers()
         for evdev in activeHardwareKeys {
             session.sendKey(evdev: evdev, down: false, shifted: false)
         }
@@ -816,7 +832,9 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     // MARK: - Software Keyboard (`UIKeyInput`) & Accessory Bar
 
     override var canBecomeFirstResponder: Bool { true }
-    override var inputAccessoryView: UIView? { accessoryBar }
+    override var inputAccessoryView: UIView? { showsShortcutKeyboard ? nil : accessoryBar }
+    /// nil shows the system keyboard.
+    override var inputView: UIView? { showsShortcutKeyboard ? shortcutKeyboard : nil }
 
     var hasText: Bool { true }
     var keyboardType: UIKeyboardType {
@@ -869,29 +887,20 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     private func sendSynthesizedKey(evdev: UInt32, needsShift: Bool) {
+        sendChord(modifiers: needsShift ? [KeyMap.evdevLeftShift] : [], key: evdev)
+    }
+
+    private func sendChord(modifiers: [UInt32], key: UInt32?) {
         releasePendingHardwareOneShots()
         let oneShots = stickyModifiers.consumeOneShots()
-        let oneShotsToPress = oneShots.filter { !activeHardwareKeys.contains($0) }
-        let shiftAlreadyHeld = stickyModifiers.state(of: .shift) == .locked
-            || oneShots.contains(KeyMap.evdevLeftShift)
-            || activeHardwareKeys.contains(KeyMap.evdevLeftShift)
-            || activeHardwareKeys.contains(KeyMap.evdevRightShift)
-        let pressShift = needsShift && !shiftAlreadyHeld
-
-        for mod in oneShotsToPress {
-            session.sendKey(evdev: mod, down: true, shifted: false)
-        }
-        if pressShift {
-            session.sendKey(evdev: KeyMap.evdevLeftShift, down: true, shifted: false)
-        }
-        let shifted = needsShift || shiftAlreadyHeld
-        session.sendKey(evdev: evdev, down: true, shifted: shifted)
-        session.sendKey(evdev: evdev, down: false, shifted: shifted)
-        if pressShift {
-            session.sendKey(evdev: KeyMap.evdevLeftShift, down: false, shifted: false)
-        }
-        for mod in oneShotsToPress.reversed() {
-            session.sendKey(evdev: mod, down: false, shifted: false)
+        let locked = StickyModifier.allCases.map(\.evdevKeycode).filter(stickyModifiers.isLocked)
+        let transitions = KeyTransition.chord(
+            modifiers: oneShots + modifiers,
+            key: key,
+            held: activeHardwareKeys.union(locked)
+        )
+        for transition in transitions {
+            session.sendKey(evdev: transition.evdev, down: transition.down, shifted: transition.shifted)
         }
         accessoryBar.updateStickyStates(stickyModifiers)
     }
@@ -909,14 +918,23 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             }
             self.accessoryBar.updateStickyStates(self.stickyModifiers)
         }
-        accessoryBar.onSendCtrlAltDel = { [weak self] in
-            self?.session.sendCtrlAltDel()
+        shortcutKeyboard.onShortcut = { [weak self] shortcut in
+            guard let self else { return }
+            // Modifiers left on in the accessory bar are not visible here and would change the shortcut.
+            self.resetStickyModifiers()
+            switch shortcut.action {
+            case let .chord(modifiers, key): self.sendChord(modifiers: modifiers, key: key)
+            case .ctrlAltDel: self.session.sendCtrlAltDel()
+            }
         }
         accessoryBar.onSendClipboard = { [weak self] in
             self?.onSendClipboard?()
         }
-        accessoryBar.onDismissKeyboard = { [weak self] in
-            self?.resignFirstResponder()
+        shortcutKeyboard.onShowSystemKeyboard = { [weak self] in
+            self?.switchKeyboard(toShortcuts: false)
+        }
+        accessoryBar.onShowShortcutKeyboard = { [weak self] in
+            self?.switchKeyboard(toShortcuts: true)
         }
     }
 
