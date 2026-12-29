@@ -27,11 +27,7 @@ final class ShortcutKeyboardView: KeyboardBar {
     private func rebuild() {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
-        let (main, trailing) = RemoteShortcut.shortcuts(for: system)
-        let buttons = main.map(makeShortcutButton)
-        buttons.forEach(stack.addArrangedSubview)
-        if let last = buttons.last { stack.setCustomSpacing(18, after: last) }
-        stack.addArrangedSubview(makeShortcutButton(trailing))
+        RemoteShortcut.shortcuts(for: system).map(makeShortcutButton).forEach(stack.addArrangedSubview)
     }
 
     private func makeShortcutButton(_ shortcut: RemoteShortcut) -> UIButton {

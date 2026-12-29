@@ -41,15 +41,14 @@ struct RemoteShortcut: Equatable {
         self.init(title, systemImage, .chord(modifiers: modifiers, key: key))
     }
 
-    /// `trailing` sits apart from the others because a mistaken tap on it is costly.
-    static func shortcuts(for system: RemoteSystem) -> (main: [RemoteShortcut], trailing: RemoteShortcut) {
+    static func shortcuts(for system: RemoteSystem) -> [RemoteShortcut] {
         let ctrl = KeyMap.evdevLeftCtrl
         let alt = KeyMap.evdevLeftAlt
         let meta = KeyMap.evdevLeftMeta
         let shift = KeyMap.evdevLeftShift
         switch system {
         case .omarchy:
-            return ([
+            return [
                 .init("Menu", "square.grid.2x2", [meta], KeyMap.evdevSpace),
                 .init("Apps", "square.grid.3x3", [meta, alt], KeyMap.evdevSpace),
                 .init("Terminal", "terminal", [meta], KeyMap.evdevEnter),
@@ -58,18 +57,20 @@ struct RemoteShortcut: Equatable {
                 .init("Next Workspace", "chevron.right.2", [meta], KeyMap.evdevTab),
                 .init("Copy", "doc.on.doc", [meta], KeyMap.evdevC),
                 .init("Paste", "doc.on.clipboard", [meta], KeyMap.evdevV),
-            ], .init("Close Window", "xmark.circle", [meta], KeyMap.evdevW))
+                .init("Close Window", "xmark.circle", [meta], KeyMap.evdevW),
+            ]
         case .mac:
-            return ([
+            return [
                 .init("Spotlight", "magnifyingglass", [meta], KeyMap.evdevSpace),
                 .init("Switch App", "arrow.left.arrow.right", [meta], KeyMap.evdevTab),
                 .init("Mission Control", "rectangle.3.group", [ctrl], KeyMap.evdevUp),
                 .init("Copy", "doc.on.doc", [meta], KeyMap.evdevC),
                 .init("Paste", "doc.on.clipboard", [meta], KeyMap.evdevV),
                 .init("Undo", "arrow.uturn.backward", [meta], KeyMap.evdevZ),
-            ], .init("Close Window", "xmark.circle", [meta], KeyMap.evdevW))
+                .init("Close Window", "xmark.circle", [meta], KeyMap.evdevW),
+            ]
         case .windows:
-            return ([
+            return [
                 .init("Start", "square.grid.2x2", [meta], nil),
                 .init("Switch Window", "arrow.left.arrow.right", [alt], KeyMap.evdevTab),
                 .init("Task View", "rectangle.3.group", [meta], KeyMap.evdevTab),
@@ -78,16 +79,18 @@ struct RemoteShortcut: Equatable {
                 .init("Copy", "doc.on.doc", [ctrl], KeyMap.evdevC),
                 .init("Paste", "doc.on.clipboard", [ctrl], KeyMap.evdevV),
                 .init("Undo", "arrow.uturn.backward", [ctrl], KeyMap.evdevZ),
-            ], .init("Ctrl+Alt+Del", "lock", .ctrlAltDel))
+                .init("Ctrl+Alt+Del", "lock", .ctrlAltDel),
+            ]
         case .linux:
-            return ([
+            return [
                 .init("Overview", "square.grid.2x2", [meta], nil),
                 .init("Switch Window", "arrow.left.arrow.right", [alt], KeyMap.evdevTab),
                 .init("Terminal", "terminal", [ctrl, alt], KeyMap.evdevT),
                 .init("Copy", "doc.on.doc", [ctrl], KeyMap.evdevC),
                 .init("Paste", "doc.on.clipboard", [ctrl], KeyMap.evdevV),
                 .init("Undo", "arrow.uturn.backward", [ctrl], KeyMap.evdevZ),
-            ], .init("Close Window", "xmark.circle", [alt], KeyMap.evdevF4))
+                .init("Close Window", "xmark.circle", [alt], KeyMap.evdevF4),
+            ]
         }
     }
 }

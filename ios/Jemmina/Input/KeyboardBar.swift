@@ -24,42 +24,39 @@ class KeyboardBar: UIInputView {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scroll)
 
-        let container = UIView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(container)
-
         stack.axis = .horizontal
         stack.spacing = 6
         stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(stack)
+        scroll.addSubview(stack)
 
-        let preferredContainerWidth = container.widthAnchor.constraint(
-            equalTo: scroll.frameLayoutGuide.widthAnchor
-        )
-        preferredContainerWidth.priority = .defaultLow
+        // All keys sit together in the middle when they fit; otherwise the row fills the width and scrolls.
+        let row = UILayoutGuide()
+        addLayoutGuide(row)
+        let fitsKeys = scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: 8)
+        // Below the compression resistance of the titles, or they are squeezed instead of scrolling.
+        fitsKeys.priority = UILayoutPriority(500)
+        let centered = row.centerXAnchor.constraint(equalTo: safeAreaLayoutGuide.centerXAnchor)
+        centered.priority = .defaultLow
 
         NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: switchButton.leadingAnchor, constant: -6),
+            row.leadingAnchor.constraint(greaterThanOrEqualTo: safeAreaLayoutGuide.leadingAnchor),
+            row.trailingAnchor.constraint(lessThanOrEqualTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            fitsKeys,
+            centered,
+
+            scroll.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: switchButton.leadingAnchor, constant: -stack.spacing),
             scroll.topAnchor.constraint(equalTo: topAnchor),
             scroll.heightAnchor.constraint(equalToConstant: Self.height),
-            switchButton.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            switchButton.trailingAnchor.constraint(equalTo: row.trailingAnchor),
             switchButton.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
 
-            container.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            container.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            container.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            container.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            container.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
-            container.widthAnchor.constraint(greaterThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor),
-            preferredContainerWidth,
-
-            stack.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -8),
-            stack.heightAnchor.constraint(equalToConstant: 36),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
         ])
     }
 
