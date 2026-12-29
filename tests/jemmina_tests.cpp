@@ -222,6 +222,7 @@ struct FakePlan {
     bool authFailed = false;
     // Takes copied images and dropped files, as a Mac's session does.
     bool mac = false;
+    bool runsLinux = false;
 };
 
 class FakeSession : public Session {
@@ -242,6 +243,7 @@ public:
     }
     bool sharesImages() const override { return m_plan.mac; }
     bool takesFiles() const override { return m_plan.mac; }
+    bool remoteRunsLinux() const override { return m_plan.runsLinux; }
     // What the view told of its window.
     bool isShown() const { return shown(); }
     Renderer drawnWith() const { return renderer(); }
@@ -905,6 +907,30 @@ private slots:
         // A connection without a name goes by its address.
         connections->setFilter("pi");
         QCOMPARE(connections->get(connections->idAt(0)).value("title").toString(), QString("pi.local:5901"));
+    }
+
+    void aMachineIsRememberedAsLinuxUntilItIsAnother() {
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        FakePlan plan;
+        plan.runsLinux = true;
+        QString id;
+        {
+            Backend backend(dir.path(), &secrets, [&](const QString &) { return new FakeSession(plan); });
+            id = backend.saveConnection({{"protocol", "rdp"}, {"address", "linux.local"}});
+            QVERIFY(!backend.connections()->find(id)->runsLinux);
+            SessionController *controller = backend.open(id);
+            QTRY_VERIFY(controller->session());
+            QTRY_COMPARE(controller->session()->state(), Session::Connected);
+            QVERIFY(backend.connections()->find(id)->runsLinux);
+            controller->closeSession();
+        }
+        Backend backend(dir.path(), &secrets);
+        QVERIFY(backend.connections()->find(id)->runsLinux);
+        backend.saveConnection({{"id", id}, {"name", "Renamed"}, {"protocol", "rdp"}, {"address", "linux.local"}});
+        QVERIFY(backend.connections()->find(id)->runsLinux);
+        backend.saveConnection({{"id", id}, {"protocol", "rdp"}, {"address", "win.local"}});
+        QVERIFY(!backend.connections()->find(id)->runsLinux);
     }
 
     void removingAConnectionForgetsItsPassword() {
@@ -2908,6 +2934,9 @@ private slots:
         QStringList unnamedTexts;
         collectTexts(unnamedRow, &unnamedTexts);
         QCOMPARE(item(unnamedRow, "rowProtocol")->property("text").toString(), QString::fromUcs4(U"\U000F05B3"));
+        // The same card wears the penguin where the RDP server runs Linux.
+        unnamedRow->setProperty("runsLinux", true);
+        QCOMPARE(item(unnamedRow, "rowProtocol")->property("text").toString(), QString::fromUcs4(U"\U000F033D"));
         QVERIFY(unnamedTexts.contains("Unnamed connection"));
         for (const QString &text : unnamedTexts) {
             QVERIFY2(!text.contains("192.0.2.20"), qPrintable(text));

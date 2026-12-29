@@ -170,6 +170,7 @@ void SessionController::sessionStateChanged() {
                 m_secrets->store(m_sessionId, connection->title(), m_typedPassword);
             if (connection->username.isEmpty() && !m_typedUsername.isEmpty())
                 m_connections->setUsername(m_sessionId, m_typedUsername);
+            m_connections->setRunsLinux(m_sessionId, m_session->remoteRunsLinux());
             m_connections->touch(m_sessionId);
         }
         // The window may have settled on its size while this was connecting.

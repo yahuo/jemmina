@@ -17,6 +17,8 @@ public:
     explicit RdpSession(QObject *parent = nullptr);
     ~RdpSession() override;
 
+    bool remoteRunsLinux() const override { return m_remoteRunsLinux.load(); }
+
     // The RDP scancode of an XKB keycode, with 0x100 set on the extended
     // keys, or 0 when it has none.
     static quint32 scancodeFor(quint32 keycode);
@@ -57,6 +59,8 @@ private:
     // abort a connect that is still under way.
     QMutex m_contextMutex;
     rdp_context *m_context = nullptr;
+
+    std::atomic<bool> m_remoteRunsLinux{false};
 
     // Used on run()'s thread only.
     bool m_asked = false;

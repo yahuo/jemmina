@@ -58,6 +58,17 @@ quint32 physicalMm(int pixels, qreal scale) {
     return quint32(qBound(10, qRound(logical * 25.4 / 96.0), 10000));
 }
 
+// Whether the server's general capability set, as it came off the wire, names
+// a Unix as its system: osMajorType, its first field, in little endian.
+// FreeRDP keeps the set but takes the system from it only on a server.
+bool saysUnix(rdpSettings *settings) {
+    constexpr int generalSet = 1; // CAPSTYPE_GENERAL of MS-RDPBCGR
+    const auto *sizes = static_cast<const UINT32 *>(freerdp_settings_get_pointer(settings, FreeRDP_ReceivedCapabilityDataSizes));
+    const auto *general = static_cast<const BYTE *>(
+        freerdp_settings_get_pointer_array(settings, FreeRDP_ReceivedCapabilityData, generalSet));
+    return sizes && general && sizes[generalSet] >= 2 && (general[0] | general[1] << 8) == OSMAJORTYPE_UNIX;
+}
+
 } // namespace
 
 RdpSession::RdpSession(QObject *parent) : Session(parent) {
@@ -479,6 +490,7 @@ void RdpSession::run() {
         m_context = context;
     }
     if (!stopping() && freerdp_connect(instance)) {
+        m_remoteRunsLinux = saysUnix(settings);
         connected();
         HANDLE handles[MAXIMUM_WAIT_OBJECTS];
         handles[0] = m_wake;

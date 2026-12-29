@@ -51,6 +51,8 @@ public:
     // The server turned the name or password down, so asking again is worth it.
     bool authFailed() const { return m_authFailed; }
     QSize remoteSize() const { return m_remoteSize; }
+    // Whether the server said it runs Linux (or another Unix), once connected.
+    virtual bool remoteRunsLinux() const { return false; }
     // The latest picture of the remote desktop. Safe from any thread.
     QImage frame() const;
     // The latest picture when it came as a video frame for the GPU to draw
