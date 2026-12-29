@@ -263,6 +263,66 @@ final class JemminaLogicTests: XCTestCase {
         XCTAssertEqual(mid!.y, 0.5, accuracy: 1e-6)
     }
 
+    func testTapStabilizerSnapsQuickNearbyRepeatTap() {
+        var taps = TapStabilizer()
+        let first = CGPoint(x: 0.40, y: 0.40)
+        let second = CGPoint(x: 0.41, y: 0.42)
+        XCTAssertEqual(taps.register(normalized: first, viewPoint: CGPoint(x: 100, y: 100), now: 10), first)
+        // A second and third tap a few points off land on the first one, so the remote counts them together.
+        XCTAssertEqual(taps.register(normalized: second, viewPoint: CGPoint(x: 110, y: 108), now: 10.25), first)
+        XCTAssertEqual(taps.register(normalized: second, viewPoint: CGPoint(x: 96, y: 104), now: 10.5), first)
+        // Too late, or too far away, is a tap of its own.
+        XCTAssertEqual(taps.register(normalized: second, viewPoint: CGPoint(x: 100, y: 100), now: 11), second)
+        let far = CGPoint(x: 0.60, y: 0.40)
+        XCTAssertEqual(taps.register(normalized: far, viewPoint: CGPoint(x: 140, y: 100), now: 11.1), far)
+    }
+
+    func testPinchOffsetKeepsContentUnderTheFingers() {
+        let viewport = CGSize(width: 400, height: 800)
+        let center = CGPoint(x: 200, y: 400)
+        // Screen position of an unzoomed content point for a zoom about the view center plus an offset.
+        func screen(_ p: CGPoint, zoom: CGFloat, offset: CGPoint) -> CGPoint {
+            CGPoint(
+                x: center.x + (p.x - center.x) * zoom + offset.x,
+                y: center.y + (p.y - center.y) * zoom + offset.y
+            )
+        }
+
+        let content = CGPoint(x: 80, y: 650)
+        let startOffset = CGPoint(x: -30, y: 45)
+        let startCentroid = screen(content, zoom: 1.5, offset: startOffset)
+        let centroid = CGPoint(x: startCentroid.x + 25, y: startCentroid.y - 60)
+        let offset = CoordinateMapper.pinchOffset(
+            startOffset: startOffset,
+            startZoom: 1.5,
+            zoom: 3,
+            startCentroid: startCentroid,
+            centroid: centroid,
+            viewportSize: viewport
+        )
+        let moved = screen(content, zoom: 3, offset: offset)
+        XCTAssertEqual(moved.x, centroid.x, accuracy: 0.0001)
+        XCTAssertEqual(moved.y, centroid.y, accuracy: 0.0001)
+    }
+
+    func testClampedOffsetKeepsPanWithoutFollowingTheCursor() {
+        let viewport = CGSize(width: 400, height: 800)
+        let rect = CGRect(x: 0, y: 0, width: 400, height: 800)
+        // A pan inside the limits (scaled 800 - viewport 400) / 2 is left where the fingers put it.
+        let kept = CoordinateMapper.clampedOffset(
+            CGPoint(x: 150, y: -300), baseVideoRect: rect, viewportSize: viewport, zoom: 2
+        )
+        XCTAssertEqual(kept, CGPoint(x: 150, y: -300))
+        let limited = CoordinateMapper.clampedOffset(
+            CGPoint(x: 500, y: -900), baseVideoRect: rect, viewportSize: viewport, zoom: 2
+        )
+        XCTAssertEqual(limited, CGPoint(x: 200, y: -400))
+        XCTAssertEqual(
+            CoordinateMapper.clampedOffset(CGPoint(x: 50, y: 50), baseVideoRect: rect, viewportSize: viewport, zoom: 1),
+            .zero
+        )
+    }
+
     func testPrepareClipboardPNGDownscalesWhenOverLimit() {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

@@ -372,13 +372,13 @@ struct SessionView: View {
     let onClose: () -> Void
 
     @AppStorage("hasSeenThreeFingerToolbarHint") private var hasSeenToolbarHint = false
-    @AppStorage("pointerInputMode") private var pointerInputModeRaw: String = PointerInputMode.trackpad.rawValue
+    @AppStorage("pointerInputMode") private var pointerInputModeRaw: String = PointerInputMode.directTouch.rawValue
     @State private var showToolbar = true
     @State private var showingToolbarHint = false
     @State private var autoHideTask: Task<Void, Never>?
 
     private var pointerInputMode: PointerInputMode {
-        PointerInputMode(rawValue: pointerInputModeRaw) ?? .trackpad
+        PointerInputMode(rawValue: pointerInputModeRaw) ?? .directTouch
     }
 
     init(store: ConnectionStore, connectionID: UUID, onClose: @escaping () -> Void) {

@@ -4,6 +4,9 @@ import UIKit
 
 /// UIKit remote desktop surface implementing:
 /// - `contentView { videoLayer, cursorLayer }` with 1x..4x zoom and cursor-follow pan
+/// - Direct-touch finger input (default): the finger acts where it lands. A remote that takes touch
+///   contacts (`supportsNativeTouch`) gets the fingers themselves; any other gets tap=left,
+///   tap-and-hold=right, drag=left drag, 2-finger tap=right, 2-finger scroll vs pinch zoom around the fingers
 /// - Trackpad-mode finger input (1-finger move, tap=left, 2-finger tap=right,
 ///   tap-and-hold drag=left drag, 2-finger scroll vs pinch zoom mutually exclusive)
 /// - iPad indirect pointer / mouse absolute positioning (left/right/middle + scroll)
@@ -21,15 +24,18 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     var onToggleToolbar: (() -> Void)?
     var onSendClipboard: (() -> Void)?
 
-    var pointerInputMode: PointerInputMode = .trackpad {
+    var pointerInputMode: PointerInputMode = .directTouch {
         didSet {
             guard pointerInputMode != oldValue else { return }
             cancelTapDragIfNeeded()
+            cancelNativeTouches()
+            cancelHoldRightClick()
             isPendingTapDrag = false
             pendingTapDragStart = nil
             lastSingleTouchPoint = nil
             directTouchStartPoint = nil
             directTouchStartNorm = nil
+            refreshCursorVisibility()
         }
     }
 
@@ -61,6 +67,30 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private var lastTapTime: CFAbsoluteTime = 0
     private var isTapDragging = false
     private var touchButtons: PointerButtons = []
+    private var tapStabilizer = TapStabilizer()
+    private var holdRightClick: DispatchWorkItem?
+    private var holdRightClickFired = false
+
+    /// Where the fingers of the current touch sequence go. Decided when its first finger lands and kept
+    /// until the next sequence starts, so one sequence never mixes real touches and mouse emulation.
+    private enum TouchRoute {
+        case emulated
+        case native
+        /// Fingers that are down do nothing more (a third finger landed, or the contacts were lifted for them).
+        case ignored
+    }
+    private var touchRoute: TouchRoute = .emulated
+    private var nativeTouchIDs: [UITouch: Int32] = [:]
+
+    /// A mouse or trackpad was the last thing to move the pointer. Direct touch shows the arrow only then.
+    private var usingPointerDevice = false {
+        didSet {
+            if usingPointerDevice != oldValue {
+                refreshCursorVisibility()
+            }
+        }
+    }
+    private var fingersDriveView: Bool { pointerInputMode == .directTouch && !usingPointerDevice }
 
     // Two-finger mutual exclusion (scroll vs pinch)
     private enum TwoFingerMode {
@@ -73,6 +103,7 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private var twoFingerLastCenter: CGPoint = .zero
     private var twoFingerStartDistance: CGFloat = 1
     private var twoFingerStartZoom: CGFloat = 1
+    private var twoFingerStartOffset: CGPoint = .zero
 
     // Hardware & sticky keyboard state
     private var stickyModifiers = StickyModifierStateMachine()
@@ -220,6 +251,8 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         isTapDragging = false
         isPendingTapDrag = false
         pendingTapDragStart = nil
+        cancelNativeTouches()
+        cancelHoldRightClick()
         session.releaseAllInputs()
     }
 
@@ -239,20 +272,37 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     private func applyZoomTransform() {
-        panOffset = CoordinateMapper.followOffset(
-            normalizedCursor: normalizedCursor,
-            currentOffset: panOffset,
-            baseVideoRect: baseVideoRect,
-            viewportSize: bounds.size,
-            zoom: zoomScale
-        )
+        if fingersDriveView && !isTapDragging {
+            // Fingers place the view themselves by pinching; only a drag pushed against an edge scrolls it.
+            panOffset = CoordinateMapper.clampedOffset(
+                panOffset,
+                baseVideoRect: baseVideoRect,
+                viewportSize: bounds.size,
+                zoom: zoomScale
+            )
+        } else {
+            panOffset = CoordinateMapper.followOffset(
+                normalizedCursor: normalizedCursor,
+                currentOffset: panOffset,
+                baseVideoRect: baseVideoRect,
+                viewportSize: bounds.size,
+                zoom: zoomScale
+            )
+        }
         let translate = CGAffineTransform(translationX: panOffset.x, y: panOffset.y)
         let scale = CGAffineTransform(scaleX: zoomScale, y: zoomScale)
         contentView.transform = scale.concatenating(translate)
     }
 
+    private func refreshCursorVisibility() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cursorLayer.isHidden = !cursorState.visible || fingersDriveView
+        CATransaction.commit()
+    }
+
     private func applyCursorAppearance() {
-        cursorLayer.isHidden = !cursorState.visible
+        refreshCursorVisibility()
         if let custom = cursorState.image {
             cursorLayer.contents = custom
             let scale = max(UIScreen.main.scale, 1)
@@ -325,14 +375,20 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {
-        guard gr.state == .ended else { return }
+        // A natively forwarded tap already reached the remote as a touch.
+        guard gr.state == .ended, touchRoute == .emulated else { return }
         if pointerInputMode == .directTouch {
             let norm = directTouchStartNorm ?? normalizedVideoPointIfInside(from: gr.location(in: contentView))
             directTouchStartPoint = nil
             directTouchStartNorm = nil
-            guard let norm else { return }
-            moveCursor(to: norm, buttons: .left)
-            moveCursor(to: norm, buttons: [])
+            guard !holdRightClickFired, let norm else { return }
+            let target = tapStabilizer.register(
+                normalized: norm,
+                viewPoint: gr.location(in: self),
+                now: CACurrentMediaTime()
+            )
+            moveCursor(to: target, buttons: .left)
+            moveCursor(to: target, buttons: [])
         } else {
             lastTapTime = CFAbsoluteTimeGetCurrent()
             session.sendPointer(normalized: normalizedCursor, buttons: .left)
@@ -341,7 +397,7 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     @objc private func handleTwoFingerTap(_ gr: UITapGestureRecognizer) {
-        guard gr.state == .ended else { return }
+        guard gr.state == .ended, touchRoute == .emulated else { return }
         if pointerInputMode == .directTouch {
             guard let norm = normalizedVideoPointIfInside(from: gr.location(in: contentView)) else { return }
             moveCursor(to: norm, buttons: .right)
@@ -363,6 +419,7 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         // Handle iPad indirect mouse/trackpad button presses with absolute coordinates.
         let indirect = all.filter { $0.type == .indirectPointer }
         if !indirect.isEmpty {
+            usingPointerDevice = true
             if let touch = indirect.first {
                 let norm = absoluteNormalizedPoint(from: touch.location(in: contentView))
                 activeHardwareButtons = pointerButtons(from: event?.buttonMask)
@@ -375,6 +432,13 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         }
 
         let direct = all.filter { $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled }
+        if !direct.isEmpty, direct.allSatisfy({ touches.contains($0) }) {
+            beginTouchSequence()
+        }
+        if touchRoute != .emulated {
+            nativeTouchesBegan(touches, fingerCount: direct.count)
+            return
+        }
         if direct.count == 1, let touch = direct.first {
             let pt = touch.location(in: self)
             if pointerInputMode == .directTouch {
@@ -384,6 +448,9 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
                 directTouchStartPoint = directTouchStartNorm != nil ? pt : nil
                 lastSingleTouchPoint = pt
                 isTapDragging = false
+                if directTouchStartNorm != nil {
+                    scheduleHoldRightClick()
+                }
             } else {
                 lastSingleTouchPoint = pt
                 let now = CFAbsoluteTimeGetCurrent()
@@ -401,6 +468,7 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             isPendingTapDrag = false
             pendingTapDragStart = nil
             cancelTapDragIfNeeded()
+            cancelHoldRightClick()
             let pts = direct.map { $0.location(in: self) }
             twoFingerMode = .undecided
             twoFingerStartCenter = midpoint(pts[0], pts[1])
@@ -414,6 +482,7 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             isPendingTapDrag = false
             pendingTapDragStart = nil
             cancelTapDragIfNeeded()
+            cancelHoldRightClick()
             if twoFingerMode == .scrolling {
                 session.sendScroll(normalized: normalizedCursor, deltaX: 0, deltaY: 0, stopped: true)
             }
@@ -436,6 +505,15 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             return
         }
 
+        if touchRoute != .emulated {
+            for touch in touches {
+                guard let id = nativeTouchIDs[touch] else { continue }
+                let norm = absoluteNormalizedPoint(from: touch.location(in: contentView))
+                session.sendTouch(id: id, phase: .move, normalized: norm)
+            }
+            return
+        }
+
         let direct = all.filter { $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled }
         if direct.count == 1, let touch = direct.first {
             let pt = touch.location(in: self)
@@ -444,6 +522,7 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
                    let start = directTouchStartPoint,
                    let startNorm = directTouchStartNorm,
                    distance(pt, start) > 6 {
+                    cancelHoldRightClick()
                     isTapDragging = true
                     touchButtons = .left
                     moveCursor(to: startNorm, buttons: .left)
@@ -481,6 +560,10 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
                 let panChange = distance(center, twoFingerStartCenter)
                 if distChange > 18 && distChange >= panChange * 0.9 {
                     twoFingerMode = .pinching
+                    // Measure from here on, so the view does not jump by the travel spent deciding.
+                    twoFingerStartCenter = center
+                    twoFingerStartDistance = dist
+                    twoFingerStartOffset = panOffset
                 } else if panChange > 10 {
                     if pointerInputMode == .directTouch {
                         let contentPts = direct.map { $0.location(in: contentView) }
@@ -499,6 +582,16 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             case .pinching:
                 let ratio = dist / twoFingerStartDistance
                 zoomScale = min(max(twoFingerStartZoom * ratio, minZoom), maxZoom)
+                if fingersDriveView {
+                    panOffset = CoordinateMapper.pinchOffset(
+                        startOffset: twoFingerStartOffset,
+                        startZoom: twoFingerStartZoom,
+                        zoom: zoomScale,
+                        startCentroid: twoFingerStartCenter,
+                        centroid: center,
+                        viewportSize: bounds.size
+                    )
+                }
                 onZoomScaleChanged?(zoomScale)
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
@@ -538,6 +631,16 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             return
         }
 
+        if touchRoute != .emulated {
+            for touch in touches {
+                guard let id = nativeTouchIDs.removeValue(forKey: touch) else { continue }
+                let norm = absoluteNormalizedPoint(from: touch.location(in: contentView))
+                session.sendTouch(id: id, phase: isCancel ? .cancel : .up, normalized: norm)
+            }
+            return
+        }
+
+        cancelHoldRightClick()
         let remainingDirect = (event?.allTouches ?? []).filter {
             $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled
         }
@@ -574,9 +677,74 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         }
     }
 
+    // MARK: - Direct Touch
+
+    private func beginTouchSequence() {
+        cancelNativeTouches()
+        cancelHoldRightClick()
+        holdRightClickFired = false
+        usingPointerDevice = false
+        touchRoute = pointerInputMode == .directTouch && session.supportsNativeTouch ? .native : .emulated
+    }
+
+    private func nativeTouchesBegan(_ touches: Set<UITouch>, fingerCount: Int) {
+        guard touchRoute == .native else { return }
+        if fingerCount >= 3 {
+            // Three fingers are the local toolbar gesture, not a remote one.
+            cancelNativeTouches()
+            return
+        }
+        for touch in touches where touch.type == .direct {
+            guard let norm = normalizedVideoPointIfInside(from: touch.location(in: contentView)),
+                  let id = (Int32(1)...10).first(where: { !nativeTouchIDs.values.contains($0) })
+            else { continue }
+            nativeTouchIDs[touch] = id
+            session.sendTouch(id: id, phase: .down, normalized: norm)
+        }
+    }
+
+    /// Lifts every finger the remote still sees as down, and leaves the fingers that are on the glass idle
+    /// until they lift. A contact left down would keep pressing on the remote.
+    private func cancelNativeTouches() {
+        for (touch, id) in nativeTouchIDs {
+            let norm = absoluteNormalizedPoint(from: touch.location(in: contentView))
+            session.sendTouch(id: id, phase: .cancel, normalized: norm)
+        }
+        nativeTouchIDs.removeAll()
+        if touchRoute == .native {
+            touchRoute = .ignored
+        }
+    }
+
+    private func scheduleHoldRightClick() {
+        cancelHoldRightClick()
+        let work = DispatchWorkItem { [weak self] in
+            self?.fireHoldRightClick()
+        }
+        holdRightClick = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    private func cancelHoldRightClick() {
+        holdRightClick?.cancel()
+        holdRightClick = nil
+    }
+
+    private func fireHoldRightClick() {
+        holdRightClick = nil
+        guard let norm = directTouchStartNorm else { return }
+        // The finger is spent: lifting or moving it must not left click or drag as well.
+        directTouchStartPoint = nil
+        directTouchStartNorm = nil
+        holdRightClickFired = true
+        moveCursor(to: norm, buttons: .right)
+        moveCursor(to: norm, buttons: [])
+    }
+
     @objc private func handleIndirectHover(_ gr: UIHoverGestureRecognizer) {
         switch gr.state {
         case .began, .changed:
+            usingPointerDevice = true
             let norm = absoluteNormalizedPoint(from: gr.location(in: contentView))
             moveCursor(to: norm, buttons: activeHardwareButtons)
         default:

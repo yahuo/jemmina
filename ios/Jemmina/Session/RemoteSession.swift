@@ -43,6 +43,13 @@ enum PointerInputMode: String, CaseIterable {
     case directTouch
 }
 
+enum TouchPhase {
+    case down
+    case move
+    case up
+    case cancel
+}
+
 struct PointerButtons: OptionSet, Equatable {
     let rawValue: Int32
     static let left = PointerButtons(rawValue: 1 << 0)
@@ -74,6 +81,11 @@ protocol RemoteSession: AnyObject {
     /// `deltaX` / `deltaY`: positive = scroll right / scroll up in UI gesture space.
     /// Each protocol maps sign appropriately.
     func sendScroll(normalized: CGPoint, deltaX: Double, deltaY: Double, stopped: Bool)
+    /// True while the remote takes real touch contacts (Windows over RDP, once the server has opened its
+    /// multi-touch channel). Every other remote gets fingers as mouse input.
+    var supportsNativeTouch: Bool { get }
+    /// `id` is 1...10 and stays with one finger from `.down` until its `.up` or `.cancel`.
+    func sendTouch(id: Int32, phase: TouchPhase, normalized: CGPoint)
     func sendKey(evdev: UInt32, down: Bool, shifted: Bool)
     func sendClipboardText(_ text: String)
     func sendClipboardImage(_ pngData: Data)
@@ -89,6 +101,8 @@ extension RemoteSession {
         set {}
     }
 
+    var supportsNativeTouch: Bool { false }
+    func sendTouch(id: Int32, phase: TouchPhase, normalized: CGPoint) {}
     func sendClipboardImage(_ pngData: Data) {}
     func sendCtrlAltDel() {}
     func setRdpDisplayScale(_ scale: RdpDisplayScale) {}

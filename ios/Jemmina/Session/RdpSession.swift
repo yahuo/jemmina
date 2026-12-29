@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import RdpBridge
 
 final class RdpSession: RemoteSession {
@@ -18,6 +19,8 @@ final class RdpSession: RemoteSession {
     private let queue = DispatchQueue(label: "org.jemmina.ios.rdp")
 
     private var handle: UInt64 = 0
+    /// Copy of `handle` for `supportsNativeTouch`, which the canvas reads on the main thread.
+    private let touchHandle = OSAllocatedUnfairLock(initialState: UInt64(0))
     private var retainedSelf: Unmanaged<RdpSession>?
     private var stopping = false
     private var ended = false
@@ -180,6 +183,7 @@ final class RdpSession: RemoteSession {
             }
 
             self.handle = created
+            self.touchHandle.withLock { $0 = created }
         }
     }
 
@@ -227,6 +231,26 @@ final class RdpSession: RemoteSession {
             if stepX != 0 || stepY != 0 {
                 rdp_send_wheel(self.handle, pt.x, pt.y, stepX, stepY)
             }
+        }
+    }
+
+    var supportsNativeTouch: Bool {
+        let handle = touchHandle.withLock { $0 }
+        return handle != 0 && rdp_touch_supported(handle) != 0
+    }
+
+    func sendTouch(id: Int32, phase: TouchPhase, normalized: CGPoint) {
+        queue.async { [weak self] in
+            guard let self, self.handle != 0 else { return }
+            let pt = CoordinateMapper.rdpPoint(normalized: normalized, desktop: self.desktopSize)
+            let code: Int32
+            switch phase {
+            case .down: code = Int32(RDP_TOUCH_DOWN)
+            case .move: code = Int32(RDP_TOUCH_MOVE)
+            case .up: code = Int32(RDP_TOUCH_UP)
+            case .cancel: code = Int32(RDP_TOUCH_CANCEL)
+            }
+            rdp_send_touch(self.handle, id, code, pt.x, pt.y)
         }
     }
 
@@ -401,6 +425,7 @@ final class RdpSession: RemoteSession {
     private func destroyHandleLocked() {
         let h = handle
         handle = 0
+        touchHandle.withLock { $0 = 0 }
         if h != 0 {
             rdp_session_destroy(h)
         }

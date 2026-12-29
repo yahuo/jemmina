@@ -227,16 +227,49 @@ enum CoordinateMapper {
             offset.y -= (screenY - (viewportSize.height - marginY))
         }
 
-        // Clamp offset so scaled video rect cannot be panned off-screen.
-        offset.x = clampPan(
-            offset.x, minEdge: baseVideoRect.minX, maxEdge: baseVideoRect.maxX,
-            center: center.x, viewport: viewportSize.width, zoom: zoom
+        return clampedOffset(offset, baseVideoRect: baseVideoRect, viewportSize: viewportSize, zoom: zoom)
+    }
+
+    /// Clamps a contentView pan translation so the scaled video rect cannot be panned off-screen.
+    static func clampedOffset(
+        _ offset: CGPoint,
+        baseVideoRect: CGRect,
+        viewportSize: CGSize,
+        zoom: CGFloat
+    ) -> CGPoint {
+        guard zoom > 1.001, baseVideoRect.width > 0, baseVideoRect.height > 0 else {
+            return .zero
+        }
+        return CGPoint(
+            x: clampPan(
+                offset.x, minEdge: baseVideoRect.minX, maxEdge: baseVideoRect.maxX,
+                center: viewportSize.width / 2, viewport: viewportSize.width, zoom: zoom
+            ),
+            y: clampPan(
+                offset.y, minEdge: baseVideoRect.minY, maxEdge: baseVideoRect.maxY,
+                center: viewportSize.height / 2, viewport: viewportSize.height, zoom: zoom
+            )
         )
-        offset.y = clampPan(
-            offset.y, minEdge: baseVideoRect.minY, maxEdge: baseVideoRect.maxY,
-            center: center.y, viewport: viewportSize.height, zoom: zoom
+    }
+
+    /// Pan translation that keeps the content which was under `startCentroid` (at `startZoom` and
+    /// `startOffset`) under `centroid` at `zoom`, so a pinch zooms and pans around the fingers.
+    /// Points are in view coordinates; the result is not clamped.
+    static func pinchOffset(
+        startOffset: CGPoint,
+        startZoom: CGFloat,
+        zoom: CGFloat,
+        startCentroid: CGPoint,
+        centroid: CGPoint,
+        viewportSize: CGSize
+    ) -> CGPoint {
+        guard startZoom > 0 else { return startOffset }
+        let center = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
+        let ratio = zoom / startZoom
+        return CGPoint(
+            x: centroid.x - center.x - (startCentroid.x - center.x - startOffset.x) * ratio,
+            y: centroid.y - center.y - (startCentroid.y - center.y - startOffset.y) * ratio
         )
-        return offset
     }
 
     /// Clamps a pan offset on one axis against the scaled edges of a video rect that is not
@@ -284,5 +317,25 @@ struct ClickCounter {
         lastButton = 0
         lastTime = -1
         count = 0
+    }
+}
+
+/// Puts a quick repeat tap on the spot of the tap before it. Two finger taps rarely land on the same pixel,
+/// and the remote only counts a double click when its clicks do (400 ms window, 24 pt radius).
+struct TapStabilizer {
+    private var lastViewPoint: CGPoint = .zero
+    private var lastNormalized: CGPoint = .zero
+    private var lastTime: TimeInterval = -1
+
+    /// Returns the normalized position to click for a tap at `viewPoint` that maps to `normalized`.
+    mutating func register(normalized: CGPoint, viewPoint: CGPoint, now: TimeInterval) -> CGPoint {
+        let withinTime = lastTime >= 0 && (now - lastTime) <= 0.4
+        let dist = hypot(viewPoint.x - lastViewPoint.x, viewPoint.y - lastViewPoint.y)
+        if !(withinTime && dist <= 24) {
+            lastViewPoint = viewPoint
+            lastNormalized = normalized
+        }
+        lastTime = now
+        return lastNormalized
     }
 }
