@@ -552,8 +552,7 @@ final class JemminaLogicTests: XCTestCase {
 
     func testEveryShortcutKeyMapsOnItsRemote() {
         for system in RemoteSystem.allCases {
-            let (main, trailing) = RemoteShortcut.shortcuts(for: system)
-            for shortcut in main + [trailing] {
+            for shortcut in RemoteShortcut.shortcuts(for: system) {
                 XCTAssertNotNil(UIImage(systemName: shortcut.systemImage), shortcut.systemImage)
                 guard case let .chord(modifiers, key) = shortcut.action else {
                     XCTAssertEqual(system, .windows)
