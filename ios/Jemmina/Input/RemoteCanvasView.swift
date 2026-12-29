@@ -930,10 +930,10 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         accessoryBar.onSendClipboard = { [weak self] in
             self?.onSendClipboard?()
         }
-        shortcutKeyboard.onShowSystemKeyboard = { [weak self] in
+        shortcutKeyboard.onSwitchKeyboard = { [weak self] in
             self?.switchKeyboard(toShortcuts: false)
         }
-        accessoryBar.onShowShortcutKeyboard = { [weak self] in
+        accessoryBar.onSwitchKeyboard = { [weak self] in
             self?.switchKeyboard(toShortcuts: true)
         }
     }
