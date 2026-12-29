@@ -394,6 +394,102 @@ pub fn generate_ed25519_keypair(comment: &str) -> Result<(String, String), Strin
     Ok((private_pem, public_line))
 }
 
+fn decode_base64_strict(input: &str) -> Result<Vec<u8>, String> {
+    let bytes = input.as_bytes();
+    if bytes.is_empty() || bytes.len() % 4 != 0 {
+        return Err("Invalid SSH private key: invalid Base64 length".to_string());
+    }
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+        let is_last = (idx + 1) * 4 == bytes.len();
+        let a = val(chunk[0]).ok_or_else(|| "Invalid Base64 in PEM body".to_string())?;
+        let b = val(chunk[1]).ok_or_else(|| "Invalid Base64 in PEM body".to_string())?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] == b'=' {
+            if !is_last || chunk[3] != b'=' {
+                return Err("Invalid Base64 padding in PEM body".to_string());
+            }
+            break;
+        }
+        let c = val(chunk[2]).ok_or_else(|| "Invalid Base64 in PEM body".to_string())?;
+        out.push((b << 4) | (c >> 2));
+        if chunk[3] == b'=' {
+            if !is_last {
+                return Err("Invalid Base64 padding in PEM body".to_string());
+            }
+            break;
+        }
+        let d = val(chunk[3]).ok_or_else(|| "Invalid Base64 in PEM body".to_string())?;
+        out.push((c << 6) | d);
+    }
+    Ok(out)
+}
+
+fn read_der_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let &tag = data.first()?;
+    let &len_byte = data.get(1)?;
+    let (len, header_len) = if len_byte & 0x80 == 0 {
+        (len_byte as usize, 2usize)
+    } else {
+        let n = (len_byte & 0x7F) as usize;
+        if n == 0 || n > 4 || data.len() < 2 + n {
+            return None;
+        }
+        let mut len = 0usize;
+        for &b in &data[2..2 + n] {
+            len = (len << 8) | (b as usize);
+        }
+        (len, 2 + n)
+    };
+    if data.len() < header_len + len {
+        return None;
+    }
+    Some((tag, &data[header_len..header_len + len], &data[header_len + len..]))
+}
+
+fn verify_pkcs8_v2_ed25519_public_key(der: &[u8], expected_pub: &[u8; 32]) -> Result<(), String> {
+    let Some((0x30, mut inner, rest)) = read_der_tlv(der) else {
+        return Err("Invalid PKCS#8 DER structure".to_string());
+    };
+    if !rest.is_empty() {
+        return Err("Invalid PKCS#8 DER trailing bytes".to_string());
+    }
+    // version, algorithm, privateKey
+    let Some((0x02, _, after_ver)) = read_der_tlv(inner) else {
+        return Err("Invalid PKCS#8 version".to_string());
+    };
+    let Some((0x30, _, after_alg)) = read_der_tlv(after_ver) else {
+        return Err("Invalid PKCS#8 algorithm".to_string());
+    };
+    let Some((0x04, _, after_priv)) = read_der_tlv(after_alg) else {
+        return Err("Invalid PKCS#8 private key".to_string());
+    };
+    inner = after_priv;
+    if let Some((0xA0, _, after_attrs)) = read_der_tlv(inner) {
+        inner = after_attrs;
+    }
+    if let Some((0x81, pub_bits, after_pub)) = read_der_tlv(inner) {
+        if !after_pub.is_empty()
+            || pub_bits.len() != 33
+            || pub_bits[0] != 0x00
+            || &pub_bits[1..] != expected_pub.as_slice()
+        {
+            return Err("Invalid SSH private key: embedded PKCS#8 public key does not match private key".to_string());
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_private_key(private_key_pem: &str, passphrase: Option<&str>) -> Result<(), String> {
     let trimmed = private_key_pem.trim();
     if trimmed.is_empty() {
@@ -401,7 +497,7 @@ pub fn validate_private_key(private_key_pem: &str, passphrase: Option<&str>) -> 
     }
     let lines: Vec<&str> = trimmed
         .lines()
-        .map(str::trim)
+        .map(|l| l.trim_end_matches('\r'))
         .filter(|l| !l.is_empty())
         .collect();
     if lines.len() < 3 {
@@ -422,12 +518,14 @@ pub fn validate_private_key(private_key_pem: &str, passphrase: Option<&str>) -> 
         ));
     }
 
+    let allows_legacy_headers = matches!(label, "RSA PRIVATE KEY" | "EC PRIVATE KEY" | "DSA PRIVATE KEY");
     let mut saw_body = false;
+    let mut b64_body = String::new();
     for &line in &lines[1..lines.len() - 1] {
         if line.starts_with("-----BEGIN ") || line.starts_with("-----END ") {
             return Err("Invalid SSH private key: expected a single PEM block".to_string());
         }
-        if !saw_body {
+        if allows_legacy_headers && !saw_body {
             if let Some((k, _)) = line.split_once(':') {
                 if matches!(k.trim().to_ascii_lowercase().as_str(), "proc-type" | "dek-info") {
                     continue;
@@ -441,14 +539,37 @@ pub fn validate_private_key(private_key_pem: &str, passphrase: Option<&str>) -> 
         {
             return Err("Invalid SSH private key: unexpected characters in PEM body".to_string());
         }
+        b64_body.push_str(line);
     }
     if !saw_body {
         return Err("Invalid SSH private key: empty PEM body".to_string());
     }
+    let decoded_der = decode_base64_strict(&b64_body)?;
 
     let pass = passphrase.filter(|s| !s.is_empty());
-    let key =
-        decode_secret_key(trimmed, pass).map_err(|e| format!("Invalid SSH private key: {e}"))?;
+    let key = match label {
+        "ENCRYPTED PRIVATE KEY" => {
+            if pass.is_none() {
+                return Err("Invalid SSH private key: encrypted PKCS#8 key requires a passphrase".to_string());
+            }
+            if decode_secret_key(trimmed, None).is_ok() {
+                return Err("Invalid SSH private key: PKCS#8 payload is not encrypted".to_string());
+            }
+            decode_secret_key(trimmed, pass)
+                .map_err(|e| format!("Invalid SSH private key: {e}"))?
+        }
+        "PRIVATE KEY" => decode_secret_key(trimmed, None)
+            .map_err(|e| format!("Invalid SSH private key: {e}"))?,
+        _ => decode_secret_key(trimmed, pass)
+            .map_err(|e| format!("Invalid SSH private key: {e}"))?,
+    };
+
+    if label == "PRIVATE KEY" {
+        if let Some(ed) = key.key_data().ed25519() {
+            verify_pkcs8_v2_ed25519_public_key(&decoded_der, &ed.public.0)?;
+        }
+    }
+
     let sig = key
         .sign("jemmina-key-check", HashAlg::Sha256, b"verify")
         .map_err(|e| format!("Invalid SSH private key: {e}"))?;
@@ -1587,6 +1708,98 @@ mod tests {
             ),
             0
         );
+        // Indented body line must be rejected (cannot be silently ignored by parser).
+        let indented_lines: Vec<String> = plain_pem
+            .lines()
+            .enumerate()
+            .map(|(i, l)| if i == 1 { format!(" {l}") } else { l.to_string() })
+            .collect();
+        let indented_pem = CString::new(indented_lines.join("\n")).unwrap();
+        assert_ne!(
+            gliff_validate_private_key(
+                indented_pem.as_ptr(),
+                std::ptr::null(),
+                err_buf.as_mut_ptr(),
+                err_buf.len() as i32
+            ),
+            0
+        );
+        // Ed25519 PKCS#8 v2: valid matches, corrupted seed with original embedded pubkey is rejected,
+        // and mislabeled ENCRYPTED PRIVATE KEY is rejected.
+        if let Some(ed) = key.key_data().ed25519() {
+            let b64_encode = |data: &[u8]| -> String {
+                const TABLE: &[u8; 64] =
+                    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                let mut out = String::new();
+                for chunk in data.chunks(3) {
+                    let b0 = chunk[0] as u32;
+                    let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+                    let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+                    let n = (b0 << 16) | (b1 << 8) | b2;
+                    out.push(TABLE[((n >> 18) & 63) as usize] as char);
+                    out.push(TABLE[((n >> 12) & 63) as usize] as char);
+                    out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+                    out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+                }
+                out
+            };
+            let mut v2_der = vec![
+                0x30, 0x51, // SEQUENCE (81 bytes)
+                0x02, 0x01, 0x01, // version = 1 (v2)
+                0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, // Ed25519 OID
+                0x04, 0x22, 0x04, 0x20, // privateKey OCTET STRING
+            ];
+            v2_der.extend_from_slice(&ed.private.to_bytes());
+            v2_der.extend_from_slice(&[0x81, 0x21, 0x00]); // [1] BIT STRING publicKey
+            v2_der.extend_from_slice(&ed.public.0);
+
+            let valid_v2 = CString::new(format!(
+                "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+                b64_encode(&v2_der)
+            ))
+            .unwrap();
+            assert_eq!(
+                gliff_validate_private_key(
+                    valid_v2.as_ptr(),
+                    std::ptr::null(),
+                    err_buf.as_mut_ptr(),
+                    err_buf.len() as i32
+                ),
+                0
+            );
+            // Mislabeled unencrypted PKCS#8 as ENCRYPTED PRIVATE KEY must fail.
+            let mislabeled = CString::new(format!(
+                "-----BEGIN ENCRYPTED PRIVATE KEY-----\n{}\n-----END ENCRYPTED PRIVATE KEY-----\n",
+                b64_encode(&v2_der)
+            ))
+            .unwrap();
+            assert_ne!(
+                gliff_validate_private_key(
+                    mislabeled.as_ptr(),
+                    c_good.as_ptr(),
+                    err_buf.as_mut_ptr(),
+                    err_buf.len() as i32
+                ),
+                0
+            );
+            // Flip 1 bit in seed while leaving embedded public key intact -> must fail.
+            let mut bad_v2_der = v2_der;
+            bad_v2_der[16] ^= 0x01;
+            let bad_v2 = CString::new(format!(
+                "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+                b64_encode(&bad_v2_der)
+            ))
+            .unwrap();
+            assert_ne!(
+                gliff_validate_private_key(
+                    bad_v2.as_ptr(),
+                    std::ptr::null(),
+                    err_buf.as_mut_ptr(),
+                    err_buf.len() as i32
+                ),
+                0
+            );
+        }
         // 4. Corrupted ECDSA P-256 private scalar with intact public key is rejected via self-verification.
         let ec_key = PrivateKey::random(
             &mut rand::rng(),
