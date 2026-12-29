@@ -34,12 +34,6 @@ Item {
         return new Date(lastUsed).toLocaleDateString(Qt.locale(), Locale.ShortFormat)
     }
 
-    onThumbnailRevisionChanged: {
-        thumb.source = ""
-        if (row.thumbnail !== "")
-            thumb.source = row.thumbnail
-    }
-
     width: GridView.view ? GridView.view.cellWidth : 280
     height: GridView.view ? GridView.view.cellHeight : 220
 
@@ -83,7 +77,8 @@ Item {
                     fillMode: Image.PreserveAspectCrop
                     // A tall desktop keeps its top, where the bars and titles are.
                     verticalAlignment: Image.AlignTop
-                    source: row.thumbnail
+                    // The file keeps its name, so its revision has it read again.
+                    source: row.thumbnail !== "" ? row.thumbnail + "?" + row.thumbnailRevision : ""
                     visible: row.thumbnail !== "" && status === Image.Ready
                 }
 
