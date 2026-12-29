@@ -31,6 +31,11 @@ std::shared_ptr<VideoFrame> Session::videoFrame() const {
     return m_videoFrame;
 }
 
+QImage Session::snapshot(int longestSide) const {
+    const std::shared_ptr<VideoFrame> video = videoFrame();
+    return video ? video->toImage(longestSide, renderer().renderNode) : frame();
+}
+
 Session::Renderer Session::renderer() const {
     QMutexLocker lock(&m_frameMutex);
     return m_renderer;

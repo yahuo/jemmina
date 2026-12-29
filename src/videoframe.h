@@ -1,6 +1,7 @@
 #pragma once
 
-#include <QtGlobal>
+#include <QByteArray>
+#include <QImage>
 #include <atomic>
 #include <memory>
 
@@ -25,6 +26,10 @@ struct VideoFrame {
         : frame(frame), feedback(std::move(feedback)) {}
     ~VideoFrame() { applehp_hwframe_unref(frame.hw_frame); }
     Q_DISABLE_COPY(VideoFrame)
+
+    // A copy as an image, shrunk to `longestSide` when larger. A VAAPI surface
+    // is read back through the GPU of its DRM render node. Null when that fails.
+    QImage toImage(int longestSide, const QByteArray &renderNode) const;
 
     const AppleHPFrame frame;
     const std::shared_ptr<Feedback> feedback;

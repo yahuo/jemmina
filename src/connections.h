@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QHash>
+#include <QImage>
 #include <QList>
 #include <QVariantMap>
 
@@ -14,7 +16,16 @@ class ConnectionStore : public QAbstractListModel {
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
 
 public:
-    enum Role { IdRole = Qt::UserRole + 1, NameRole, ProtocolRole, LastUsedRole };
+    enum Role {
+        IdRole = Qt::UserRole + 1,
+        NameRole,
+        ProtocolRole,
+        LastUsedRole,
+        ThumbnailRole,
+        ThumbnailRevisionRole,
+    };
+
+    static constexpr int maxThumbnailSide = 640;
 
     struct Connection {
         QString id;
@@ -56,6 +67,9 @@ public:
     void remove(const QString &id);
     void setUsername(const QString &id, const QString &username);
     void touch(const QString &id);
+    bool saveThumbnail(const QString &id, const QImage &image);
+    void removeThumbnail(const QString &id);
+    QString thumbnailPath(const QString &id) const;
 
     // The host and the port of an address; the port is 0 when it names none.
     static bool parseAddress(const QString &address, QString *host, int *port);
@@ -74,6 +88,7 @@ private:
     QString m_path;
     QList<Connection> m_all;
     QList<int> m_visible;
+    QHash<QString, int> m_thumbnailRevisions;
     QString m_filter;
     QString m_error;
 };

@@ -1995,6 +1995,103 @@ private slots:
         view->setSession(nullptr);
     }
 
+    void aMacsVideoFrameBecomesAnImage_data() {
+        QTest::addColumn<int>("chroma");
+        QTest::addColumn<QByteArray>("node");
+        const QStringList nodes = QDir("/dev/dri").entryList({"renderD*"}, QDir::System);
+        for (const int chroma : {420, 444}) {
+            QTest::addRow("%d on the CPU", chroma) << chroma << QByteArray();
+            for (const QString &node : nodes)
+                QTest::addRow("%d on %s", chroma, qPrintable(node)) << chroma << QByteArray("/dev/dri/" + node.toUtf8());
+        }
+    }
+
+    void aMacsVideoFrameBecomesAnImage() {
+        QFETCH(int, chroma);
+        QFETCH(QByteArray, node);
+        const HevcPicture picture = encodeHevcPicture(1280, 960, chroma == 420 ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_YUV444P);
+        if (picture.unit.isEmpty())
+            QSKIP("this FFmpeg has no libx265 to make a picture with");
+        AppleHPDecoder *decoder = applehp_decoder_create_with_device(
+            APPLEHP_CODEC_HEVC, chroma == 420 ? 1 : 3, 0, reinterpret_cast<const uint8_t *>(picture.parameterSets.constData()),
+            int(picture.parameterSets.size()), 0, !node.isEmpty(), node.isEmpty() ? nullptr : node.constData());
+        QVERIFY(decoder);
+        AppleHPFrame decoded;
+        QCOMPARE(applehp_decoder_decode(decoder, reinterpret_cast<const uint8_t *>(picture.unit.constData()),
+                                        int(picture.unit.size()), &decoded),
+                 APPLEHP_DECODE_OK);
+        const auto frame = std::make_shared<VideoFrame>(decoded, std::make_shared<VideoFrame::Feedback>());
+        // The picture is taken as the session closes, its decoder gone.
+        applehp_decoder_destroy(decoder);
+        if (!node.isEmpty() && !decoded.is_hw)
+            QSKIP("this GPU does not decode the picture");
+
+        QElapsedTimer timer;
+        timer.start();
+        const QImage image = frame->toImage(640, node);
+        qInfo("taken in %lld ms", timer.elapsed());
+        QCOMPARE(image.size(), QSize(640, 480));
+        auto near = [&](int x, int y, const QColor &wanted) {
+            const QColor got = image.pixelColor(x, y);
+            const bool is = qAbs(got.red() - wanted.red()) <= 12 && qAbs(got.green() - wanted.green()) <= 12
+                            && qAbs(got.blue() - wanted.blue()) <= 12;
+            if (!is)
+                qWarning() << "at" << x << y << "is" << got << "and not" << wanted;
+            return is;
+        };
+        QVERIFY(near(160, 120, QColor(255, 0, 0)));
+        QVERIFY(near(480, 120, QColor(0, 0, 255)));
+        QVERIFY(near(160, 360, QColor(0, 0, 255)));
+        QVERIFY(near(480, 360, QColor(255, 0, 0)));
+    }
+
+    void aVideoFrameIsTheThumbnailOnceTheSessionCloses_data() {
+        QTest::addColumn<bool>("remoteEnds");
+        QTest::newRow("closed here") << false;
+        QTest::newRow("ended by the other side") << true;
+    }
+
+    void aVideoFrameIsTheThumbnailOnceTheSessionCloses() {
+        QFETCH(bool, remoteEnds);
+        const HevcPicture picture = encodeHevcPicture(320, 240, AV_PIX_FMT_YUV420P);
+        if (picture.unit.isEmpty())
+            QSKIP("this FFmpeg has no libx265 to make a picture with");
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        FakePlan plan;
+        FakeSession *session = nullptr;
+        Backend backend(dir.path(), &secrets, [&](const QString &) { return session = new FakeSession(plan); });
+        const QString id = backend.saveConnection({{"name", "Mac"}, {"protocol", "applehp"}, {"address", "a.local"}});
+        backend.open(id);
+        SessionController *controller = backend.sessionFor(id);
+        QVERIFY(controller);
+        const QString path = backend.connections()->thumbnailPath(id);
+        // The first picture is taken, and the video comes after it.
+        QTRY_VERIFY(QFileInfo::exists(path));
+
+        AppleHPDecoder *decoder = applehp_decoder_create_with_device(
+            APPLEHP_CODEC_HEVC, 1, 0, reinterpret_cast<const uint8_t *>(picture.parameterSets.constData()),
+            int(picture.parameterSets.size()), 0, 0, nullptr);
+        QVERIFY(decoder);
+        AppleHPFrame decoded;
+        QCOMPARE(applehp_decoder_decode(decoder, reinterpret_cast<const uint8_t *>(picture.unit.constData()),
+                                        int(picture.unit.size()), &decoded),
+                 APPLEHP_DECODE_OK);
+        session->show(std::make_shared<VideoFrame>(decoded, std::make_shared<VideoFrame::Feedback>()));
+        applehp_decoder_destroy(decoder);
+        QTRY_COMPARE(session->remoteSize(), QSize(320, 240));
+
+        if (remoteEnds)
+            session->close();
+        else
+            controller->closeSession("the test closed it");
+        QTRY_VERIFY(!backend.sessionFor(id));
+        const QImage saved(path);
+        QCOMPARE(saved.size(), QSize(320, 240));
+        QVERIFY(saved.pixelColor(80, 60).red() > 200);
+        QVERIFY(saved.pixelColor(240, 60).blue() > 200);
+    }
+
     void soundWaitingToBePlayedIsKeptShort() {
         // At 48 kHz: 80 ms are 3840 frames, 30 ms are 1440.
         AudioPlayer::Ring ring(48000);
@@ -2779,7 +2876,7 @@ private slots:
 
         auto *list = item(window->contentItem(), "list");
         QVERIFY(list);
-        QTRY_COMPARE(list->width(), 880.0);
+        QTRY_COMPARE(list->width(), 1000.0);
         QCOMPARE(list->mapToScene(QPointF()).x(), (window->width() - list->width()) / 2);
         auto rowAt = [&](int index) -> QQuickItem * {
             QQuickItem *delegate = nullptr;
@@ -2788,9 +2885,11 @@ private slots:
         };
         QTRY_VERIFY(rowAt(0) && rowAt(1));
 
-        // The named row shows only its protocol and name, never its address or username.
+        // The named card shows only its protocol and name, never its address or username.
         QQuickItem *namedRow = rowAt(0);
-        QCOMPARE(namedRow->height(), 48.0);
+        QVERIFY(namedRow->height() > 150.0);
+        QVERIFY(item(namedRow, "rowPlaceholder")->isVisible());
+        QVERIFY(!item(namedRow, "rowThumbnail")->isVisible());
         QCOMPARE(item(namedRow, "rowTitle")->property("text").toString(), QString("MacBook"));
         QStringList namedTexts;
         collectTexts(namedRow, &namedTexts);
@@ -2803,7 +2902,7 @@ private slots:
 
         // An unnamed connection falls back to a placeholder rather than exposing its address.
         QQuickItem *unnamedRow = rowAt(1);
-        QCOMPARE(unnamedRow->height(), 48.0);
+        QVERIFY(unnamedRow->height() > 150.0);
         QCOMPARE(item(unnamedRow, "rowTitle")->property("text").toString(), QString("Unnamed connection"));
         QStringList unnamedTexts;
         collectTexts(unnamedRow, &unnamedTexts);
@@ -2814,7 +2913,7 @@ private slots:
             QVERIFY2(!text.contains("sample-user"), qPrintable(text));
         }
 
-        // Pressing E still shows and allows editing the address for both rows.
+        // Pressing E still shows and allows editing the address for both cards.
         auto *editor = window->findChild<QObject *>("editor");
         QVERIFY(editor);
         auto *editorContent = editor->property("contentItem").value<QQuickItem *>();
@@ -2827,7 +2926,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!editor->property("visible").toBool());
 
-        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Right);
         QCOMPARE(list->property("currentIndex").toInt(), 1);
         QTest::keyClick(window, Qt::Key_E);
         QTRY_VERIFY(editor->property("opened").toBool());
@@ -2892,10 +2991,10 @@ private slots:
         QCOMPARE(sessionWindows(mainWin).size(), 1);
         QCOMPARE(backend.sessionFor(macId), macCtrl);
 
-        // Select Windows in the list and open a second independent session window.
+        // Select Windows in the grid and open a second independent session window.
         mainWin->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(mainWin));
-        QTest::keyClick(mainWin, Qt::Key_Down);
+        QTest::keyClick(mainWin, Qt::Key_Right);
         QTest::keyClick(mainWin, Qt::Key_Return);
         SessionController *winCtrl = backend.sessionFor(winId);
         QVERIFY(winCtrl);
@@ -3034,6 +3133,164 @@ private slots:
         QCOMPARE(visibleTopLevelCount(), 0);
         QTRY_VERIFY(!winWinGuard && !winCtrlGuard && !winSessionGuard);
         QVERIFY(backend.controllers().isEmpty());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void thumbnailsPersistScaleAndCleanUp() {
+        QTemporaryDir dir;
+        ConnectionStore store(dir.path() + "/connections.json");
+        const QString id = store.save({{"name", "Studio"}, {"protocol", "applehp"}, {"address", "studio.local"}});
+
+        QVERIFY(store.thumbnailPath("../escape").isEmpty());
+        QVERIFY(store.data(store.index(0), ConnectionStore::ThumbnailRole).toString().isEmpty());
+
+        QImage big(1280, 800, QImage::Format_RGB32);
+        big.fill(QColor(32, 128, 196));
+        QVERIFY(store.saveThumbnail(id, big));
+
+        const QString path = store.thumbnailPath(id);
+        QVERIFY(QFileInfo::exists(path));
+        const QFileDevice::Permissions dirPerms = QFileInfo(QFileInfo(path).absolutePath()).permissions();
+        const QFileDevice::Permissions filePerms = QFileInfo(path).permissions();
+        const QFileDevice::Permissions nonOwnerMask = QFileDevice::ReadGroup | QFileDevice::WriteGroup
+                                                      | QFileDevice::ExeGroup | QFileDevice::ReadOther
+                                                      | QFileDevice::WriteOther | QFileDevice::ExeOther;
+        QCOMPARE(dirPerms & nonOwnerMask, QFileDevice::Permissions());
+        QCOMPARE(filePerms & nonOwnerMask, QFileDevice::Permissions());
+        const QImage saved(path);
+        QVERIFY(!saved.isNull());
+        QCOMPARE(saved.width(), 640);
+        QCOMPARE(saved.height(), 400);
+        QCOMPARE(store.data(store.index(0), ConnectionStore::ThumbnailRole).toString(),
+                 QUrl::fromLocalFile(path).toString());
+        QCOMPARE(store.data(store.index(0), ConnectionStore::ThumbnailRevisionRole).toInt(), 1);
+
+        // Renaming preserves the thumbnail; changing address or protocol clears it.
+        store.save({{"id", id}, {"name", "Studio Pro"}, {"protocol", "applehp"}, {"address", "studio.local"}});
+        QVERIFY(QFileInfo::exists(path));
+
+        store.save({{"id", id}, {"name", "Studio Pro"}, {"protocol", "applehp"}, {"address", "other.local"}});
+        QVERIFY(!QFileInfo::exists(path));
+        QVERIFY(store.data(store.index(0), ConnectionStore::ThumbnailRole).toString().isEmpty());
+
+        // Removing the connection also deletes its thumbnail.
+        QVERIFY(store.saveThumbnail(id, big));
+        QVERIFY(QFileInfo::exists(path));
+        store.remove(id);
+        QVERIFY(!QFileInfo::exists(path));
+    }
+
+    void gridShowsLastSessionThumbnailAndNavigatesFourWays() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        MemorySecrets secrets;
+        FakePlan plan;
+        Backend backend(dir.path(), &secrets, [&](const QString &) { return new FakeSession(plan); });
+        const QString firstId = backend.saveConnection({{"name", "Alpha"}, {"protocol", "rdp"}, {"address", "a.local"}});
+        backend.saveConnection({{"name", "Bravo"}, {"protocol", "applehp"}, {"address", "b.local"}});
+        backend.saveConnection({{"name", "Charlie"}, {"protocol", "omarchy"}, {"address", "c.local"}});
+        backend.saveConnection({{"name", "Delta"}, {"protocol", "vnc"}, {"address", "d.local"}});
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *grid = item(window->contentItem(), "list");
+        QVERIFY(grid);
+        QTRY_COMPARE(grid->property("columns").toInt(), 3);
+        auto cardAt = [&](int index) -> QQuickItem * {
+            QQuickItem *delegate = nullptr;
+            QMetaObject::invokeMethod(grid, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, delegate), Q_ARG(int, index));
+            return delegate;
+        };
+        QTRY_VERIFY(cardAt(0) && cardAt(3));
+
+        // Four-way grid navigation across two rows (3 + 1 cards).
+        QCOMPARE(grid->property("currentIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(grid->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(grid->property("currentIndex").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(grid->property("currentIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_End);
+        QCOMPARE(grid->property("currentIndex").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_Left);
+        QCOMPARE(grid->property("currentIndex").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_Home);
+        QCOMPARE(grid->property("currentIndex").toInt(), 0);
+
+        // Before connecting, card 0 shows the placeholder instead of a thumbnail.
+        QVERIFY(item(cardAt(0), "rowPlaceholder")->isVisible());
+        QVERIFY(!item(cardAt(0), "rowThumbnail")->isVisible());
+
+        // Connecting and closing saves the last remote frame as the card's thumbnail.
+        QTest::keyClick(window, Qt::Key_Return);
+        SessionController *ctrl = backend.sessionFor(firstId);
+        QVERIFY(ctrl);
+        QQuickWindow *sessionWin = windowFor(window, ctrl);
+        QVERIFY(sessionWin);
+        QTRY_VERIFY(ctrl->session() && ctrl->session()->state() == Session::Connected);
+        QTRY_VERIFY(!ctrl->session()->frame().isNull());
+
+        QPointer<QQuickWindow> sessionWinGuard(sessionWin);
+        sessionWin->close();
+        QTRY_VERIFY(!sessionWinGuard);
+
+        const QString thumbPath = backend.connections()->thumbnailPath(firstId);
+        QTRY_VERIFY(QFileInfo::exists(thumbPath));
+        QTRY_VERIFY(item(cardAt(0), "rowThumbnail")->isVisible());
+        QVERIFY(!item(cardAt(0), "rowPlaceholder")->isVisible());
+
+        // A subsequent failed connection keeps the last good thumbnail intact.
+        plan.error = "No route to host";
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::keyClick(window, Qt::Key_Return);
+        SessionController *failedCtrl = backend.sessionFor(firstId);
+        QVERIFY(failedCtrl);
+        QQuickWindow *failedWin = windowFor(window, failedCtrl);
+        QVERIFY(failedWin);
+        QTRY_VERIFY(failedCtrl->session() && failedCtrl->session()->state() == Session::Closed);
+        QPointer<QQuickWindow> failedWinGuard(failedWin);
+        failedWin->close();
+        QTRY_VERIFY(!failedWinGuard);
+        QVERIFY(QFileInfo::exists(thumbPath));
+
+        // A tall desktop shows its top in the wide card, not its middle.
+        QImage tall(580, 640, QImage::Format_RGB32);
+        tall.fill(Qt::blue);
+        for (int y = 0; y < 80; ++y)
+            for (int x = 0; x < tall.width(); ++x)
+                tall.setPixelColor(x, y, Qt::red);
+        QVERIFY(backend.connections()->saveThumbnail(firstId, tall));
+        auto topIsRed = [&] {
+            QQuickItem *thumb = item(cardAt(0), "rowThumbnail");
+            const QSharedPointer<QQuickItemGrabResult> grab = thumb->grabToImage();
+            if (!grab || !QTest::qWaitFor([&] { return !grab->image().isNull(); }, 1000))
+                return false;
+            const QImage shot = grab->image();
+            const QColor top = shot.pixelColor(shot.width() / 2, 8), middle = shot.pixelColor(shot.rect().center());
+            return top.red() > 200 && top.blue() < 60 && middle.blue() > 200;
+        };
+        QTRY_VERIFY(topIsRed());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

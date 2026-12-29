@@ -57,7 +57,9 @@ signals:
 private:
     void start(const QString &password);
     void sessionStateChanged();
+    void sessionFrameChanged();
     void sendViewport();
+    void captureThumbnail();
     void localClipboardChanged();
     void remoteClipboardChanged(const QString &text);
     void remoteClipboardImageChanged(const QByteArray &png);
@@ -86,6 +88,9 @@ private:
     QSize m_viewport;
     qreal m_scale = 1;
     QTimer m_viewportSettled;
+    QTimer m_thumbnailTimer;
+    bool m_connectedOnce = false;
+    bool m_thumbnailTried = false;
     // The text both clipboards hold, or the digest of the image they do, so
     // neither is handed back what it sent.
     QString m_sharedText;
