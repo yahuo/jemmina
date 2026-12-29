@@ -136,6 +136,18 @@ int32_t gliff_generate_ed25519_key(
 );
 
 /*
+ * Validate an OpenSSH or PKCS#8 private key PEM (and optional passphrase)
+ * using the embedded SSH key parser (requires `embedded-ssh`).
+ * Returns 0 if valid, or non-zero with `err_buf` populated.
+ */
+int32_t gliff_validate_private_key(
+    const char *private_key_pem,
+    const char *passphrase,
+    char *err_buf,
+    int32_t err_buf_len
+);
+
+/*
  * Start a gliff client session over SSH, running `<server_bin> --stdio --output auto`
  * on `destination` (`host` or `user@host`). `server_bin` defaults to `"gliff-server"`
  * when NULL or empty; `keymap` may be NULL or empty to use the server's default.

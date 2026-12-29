@@ -394,6 +394,32 @@ pub fn generate_ed25519_keypair(comment: &str) -> Result<(String, String), Strin
     Ok((private_pem, public_line))
 }
 
+pub fn validate_private_key(private_key_pem: &str, passphrase: Option<&str>) -> Result<(), String> {
+    let trimmed = private_key_pem.trim();
+    if trimmed.is_empty() {
+        return Err("SSH private key is empty".to_string());
+    }
+    let mut lines = trimmed.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or("");
+    let last = lines.last().unwrap_or("");
+    let Some(label) = first
+        .strip_prefix("-----BEGIN ")
+        .and_then(|rest| rest.strip_suffix("-----"))
+        .filter(|l| l.ends_with("PRIVATE KEY"))
+    else {
+        return Err("Invalid SSH private key: expected a PEM private key header".to_string());
+    };
+    if last != format!("-----END {label}-----") {
+        return Err(format!(
+            "Incomplete SSH private key: missing -----END {label}-----"
+        ));
+    }
+    let pass = passphrase.filter(|s| !s.is_empty());
+    decode_secret_key(trimmed, pass)
+        .map(|_| ())
+        .map_err(|e| format!("Invalid SSH private key: {e}"))
+}
+
 pub async fn connect_embedded_ssh(
     target: &EmbeddedSshTarget,
 ) -> Result<EmbeddedSshChannel, SessionError> {
@@ -596,8 +622,8 @@ mod tests {
     };
     use crate::{
         gliff_generate_ed25519_key, gliff_send_key, gliff_session_create_embedded_ssh,
-        gliff_session_destroy, GliffCallbacks, GLIFF_CHROMA_SINGLE420, GLIFF_STATE_CONNECTED,
-        GLIFF_STATE_DISCONNECTED,
+        gliff_session_destroy, gliff_validate_private_key, GliffCallbacks, GLIFF_CHROMA_SINGLE420,
+        GLIFF_STATE_CONNECTED, GLIFF_STATE_DISCONNECTED,
     };
 
     #[test]
@@ -1427,5 +1453,97 @@ mod tests {
         assert!(states.iter().any(|(st, code, msg)| {
             *st == GLIFF_STATE_DISCONNECTED && *code != 0 && msg.contains("KILL")
         }));
+    }
+
+    #[test]
+    fn validate_private_key_checks_unencrypted_encrypted_and_invalid_keys() {
+        let mut err_buf = [0 as c_char; 256];
+
+        // 1. Unencrypted Ed25519 key succeeds.
+        let key = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+        let plain_pem = key
+            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+            .unwrap()
+            .to_string();
+        let c_plain = CString::new(plain_pem.clone()).unwrap();
+        assert_eq!(
+            gliff_validate_private_key(
+                c_plain.as_ptr(),
+                std::ptr::null(),
+                err_buf.as_mut_ptr(),
+                err_buf.len() as i32
+            ),
+            0
+        );
+
+        // 2. Encrypted Ed25519 key succeeds only with matching passphrase.
+        let encrypted_pem = key
+            .encrypt(&mut rand::rng(), "correct-passphrase")
+            .unwrap()
+            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+            .unwrap()
+            .to_string();
+        let c_enc = CString::new(encrypted_pem).unwrap();
+        let c_good = CString::new("correct-passphrase").unwrap();
+        let c_bad = CString::new("wrong-passphrase").unwrap();
+        assert_eq!(
+            gliff_validate_private_key(
+                c_enc.as_ptr(),
+                c_good.as_ptr(),
+                err_buf.as_mut_ptr(),
+                err_buf.len() as i32
+            ),
+            0
+        );
+        assert_ne!(
+            gliff_validate_private_key(
+                c_enc.as_ptr(),
+                c_bad.as_ptr(),
+                err_buf.as_mut_ptr(),
+                err_buf.len() as i32
+            ),
+            0
+        );
+        assert_ne!(
+            gliff_validate_private_key(
+                c_enc.as_ptr(),
+                std::ptr::null(),
+                err_buf.as_mut_ptr(),
+                err_buf.len() as i32
+            ),
+            0
+        );
+
+        // 3. Public key, missing footer, and malformed PEM are rejected.
+        let truncated = CString::new(plain_pem.replace("-----END OPENSSH PRIVATE KEY-----", "")).unwrap();
+        assert_ne!(
+            gliff_validate_private_key(
+                truncated.as_ptr(),
+                std::ptr::null(),
+                err_buf.as_mut_ptr(),
+                err_buf.len() as i32
+            ),
+            0
+        );
+        let pub_line = CString::new(key.public_key().to_openssh().unwrap()).unwrap();
+        assert_ne!(
+            gliff_validate_private_key(
+                pub_line.as_ptr(),
+                std::ptr::null(),
+                err_buf.as_mut_ptr(),
+                err_buf.len() as i32
+            ),
+            0
+        );
+        let garbage = CString::new("-----BEGIN PRIVATE KEY-----\nMC4RERERERERERERERERERERERERERERERERERERERERERERERERERERERERERER\n-----END PRIVATE KEY-----\n").unwrap();
+        assert_ne!(
+            gliff_validate_private_key(
+                garbage.as_ptr(),
+                std::ptr::null(),
+                err_buf.as_mut_ptr(),
+                err_buf.len() as i32
+            ),
+            0
+        );
     }
 }
