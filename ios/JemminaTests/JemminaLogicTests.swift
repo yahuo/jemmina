@@ -745,10 +745,30 @@ final class JemminaLogicTests: XCTestCase {
         XCTAssertEqual(reloadedAuto.connection(for: conn.id)?.rdpDisplayScale, .auto)
     }
 
+    func testRunsLinuxIsRememberedUntilTargetChanges() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jemmina-runs-linux-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = ConnectionStore(directory: tempDir)
+        var conn = Connection(name: "Ubuntu", kind: .windows, host: "ubuntu.local", port: 3389, username: "sean")
+        try store.save(conn, password: nil, privateKeyPEM: nil, passphrase: nil)
+        store.markConnected(conn.id, runsLinux: true)
+        XCTAssertEqual(ConnectionStore(directory: tempDir).connection(for: conn.id)?.runsLinux, true)
+
+        conn = try XCTUnwrap(store.connection(for: conn.id))
+        conn.name = "Renamed"
+        try store.save(conn, password: nil, privateKeyPEM: nil, passphrase: nil)
+        XCTAssertEqual(store.connection(for: conn.id)?.runsLinux, true)
+
+        conn.host = "winbox.local"
+        try store.save(conn, password: nil, privateKeyPEM: nil, passphrase: nil)
+        XCTAssertNil(store.connection(for: conn.id)?.runsLinux)
+    }
+
     func testWindowsConnectionDefaultsAndCredentialPasswordConstraint() throws {
         let win = Connection(name: "Office PC", kind: .windows, host: "winbox.local", port: 0, username: "yahuo", domain: "CORP")
         XCTAssertEqual(win.effectivePort, 3389)
-        XCTAssertEqual(win.kind.displayName, "Windows")
+        XCTAssertEqual(win.kind.displayName, "RDP")
         XCTAssertEqual(win.domain, "CORP")
 
         // TLS certificate prompt detection

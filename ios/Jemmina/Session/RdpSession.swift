@@ -22,6 +22,7 @@ final class RdpSession: RemoteSession {
     private var stopping = false
     private var ended = false
     private var isConnected = false
+    private(set) var remoteRunsLinux = false
 
     private var desktopSize: CGSize = CGSize(width: 1280, height: 800)
     private var displayScaleOverride: RdpDisplayScale
@@ -90,6 +91,13 @@ final class RdpSession: RemoteSession {
                 let session = Unmanaged<RdpSession>.fromOpaque(userdata).takeUnretainedValue()
                 let text = message.map { String(cString: $0) } ?? ""
                 session.handleStateCallback(state: state, errorCode: errorCode, message: text)
+            }
+            callbacks.on_remote_system = { userdata, runsLinux in
+                guard let userdata else { return }
+                let session = Unmanaged<RdpSession>.fromOpaque(userdata).takeUnretainedValue()
+                session.queue.async { [weak session] in
+                    session?.remoteRunsLinux = runsLinux != 0
+                }
             }
             callbacks.on_resize = { userdata, width, height in
                 guard let userdata else { return }
@@ -167,7 +175,7 @@ final class RdpSession: RemoteSession {
                 let errMsg = String(cString: errBuf)
                 self.retainedSelf?.release()
                 self.retainedSelf = nil
-                self.notifyState(.disconnected(error: errMsg.isEmpty ? "Could not start Windows RDP session." : errMsg))
+                self.notifyState(.disconnected(error: errMsg.isEmpty ? "Could not start RDP session." : errMsg))
                 return
             }
 

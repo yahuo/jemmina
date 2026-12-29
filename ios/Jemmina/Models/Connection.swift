@@ -32,7 +32,7 @@ enum ConnectionKind: String, Codable, CaseIterable, Identifiable {
     var displayName: String {
         switch self {
         case .mac: return "Mac"
-        case .windows: return "Windows"
+        case .windows: return "RDP"
         case .omarchy: return "Omarchy"
         }
     }
@@ -74,6 +74,8 @@ struct Connection: Identifiable, Codable, Equatable, Hashable {
     var domain: String?
     /// Optional Windows/RDP display scale percent (nil or 0 = Auto; otherwise 100/125/150/175/200).
     var rdpScalePercent: Int?
+    /// Whether the RDP server last reached named a Unix as its system; picks the machine's icon.
+    var runsLinux: Bool?
     /// Only used by Omarchy (gliff); empty means remote default `"gliff-server"`.
     var serverBin: String = ""
     /// Legacy fallback flag preserved for decoding older saved connections.

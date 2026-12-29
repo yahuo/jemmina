@@ -284,7 +284,7 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
         guard session === self.session else { return }
         self.state = state
         if case .connected = state {
-            store.markConnected(connectionID)
+            store.markConnected(connectionID, runsLinux: session.remoteRunsLinux)
             scheduleInitialThumbnailCapture()
         } else if case .disconnected = state {
             initialThumbnailTask?.cancel()
