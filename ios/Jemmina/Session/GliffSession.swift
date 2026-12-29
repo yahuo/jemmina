@@ -78,9 +78,14 @@ final class GliffSession: RemoteSession {
                 let text = message.map { String(cString: $0) } ?? ""
                 session.handleStateCallback(state: state, errorCode: errorCode, message: text)
             }
-            callbacks.on_stream_config = { userdata, _, _, width, height, scaleMilli, _, _, _, _, _, _ in
+            callbacks.on_stream_config = { userdata, _, _, width, height, scaleMilli, _, _, extradata, extradataLen, _, _ in
                 guard let userdata else { return }
                 let session = Unmanaged<GliffSession>.fromOpaque(userdata).takeUnretainedValue()
+                if let extradata, extradataLen > 0 {
+                    // Configure synchronously on the reader thread so it completes before the first video frame.
+                    let data = Data(bytes: extradata, count: Int(extradataLen))
+                    session.videoPipeline.configureGliffH264(extradata: data)
+                }
                 session.handleStreamConfig(width: Int(width), height: Int(height), scaleMilli: Int(scaleMilli))
             }
             callbacks.on_video_frame = { userdata, _, keyframe, mainData, mainLen, _, _ in

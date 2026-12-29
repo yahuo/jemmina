@@ -55,6 +55,12 @@ struct ConnectionEditorView: View {
                             .multilineTextAlignment(.trailing)
                             .keyboardType(.numberPad)
                     }
+
+                    if hasInvalidPort {
+                        Text("Port must be between 1 and 65535.")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
                 }
 
                 Section("Credentials") {
@@ -161,10 +167,18 @@ struct ConnectionEditorView: View {
         kind == .mac ? "Required" : "Optional"
     }
 
+    private var parsedPort: Int? {
+        Connection.parsePortInput(portText)
+    }
+
+    private var hasInvalidPort: Bool {
+        parsedPort == nil
+    }
+
     private var canSave: Bool {
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let u = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !h.isEmpty && !u.isEmpty
+        return !h.isEmpty && !u.isEmpty && parsedPort != nil
     }
 
     private func loadInitial() {
@@ -174,7 +188,7 @@ struct ConnectionEditorView: View {
         name = existing.name
         kind = existing.kind
         host = existing.host
-        portText = existing.port > 0 ? String(existing.port) : ""
+        portText = Connection.validPortRange.contains(existing.port) ? String(existing.port) : ""
         username = existing.username
         serverBin = existing.serverBin
         useDefaultSSHKey = existing.useDefaultSSHKey
@@ -198,18 +212,21 @@ struct ConnectionEditorView: View {
     private func saveAndDismiss() {
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parsedPort = Int(portText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        guard let validPort = parsedPort else {
+            saveError = "Port must be between 1 and 65535."
+            return
+        }
         var conn = existing ?? Connection(
             name: "",
             kind: kind,
             host: trimmedHost,
-            port: parsedPort,
+            port: validPort,
             username: trimmedUser
         )
         conn.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         conn.kind = kind
         conn.host = trimmedHost
-        conn.port = parsedPort
+        conn.port = validPort
         conn.username = trimmedUser
         conn.serverBin = serverBin.trimmingCharacters(in: .whitespacesAndNewlines)
         conn.useDefaultSSHKey = useDefaultSSHKey
