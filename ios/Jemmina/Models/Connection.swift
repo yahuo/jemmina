@@ -1,7 +1,30 @@
 import Foundation
 
+enum RdpDisplayScale: Int, Codable, CaseIterable, Identifiable, Hashable {
+    case auto = 0
+    case p100 = 100
+    case p125 = 125
+    case p150 = 150
+    case p175 = 175
+    case p200 = 200
+
+    var id: Int { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .auto: return "Auto"
+        default: return "\(rawValue)%"
+        }
+    }
+
+    var scaleFactor: CGFloat? {
+        self == .auto ? nil : CGFloat(rawValue) / 100.0
+    }
+}
+
 enum ConnectionKind: String, Codable, CaseIterable, Identifiable {
     case mac
+    case windows
     case omarchy
 
     var id: String { rawValue }
@@ -9,6 +32,7 @@ enum ConnectionKind: String, Codable, CaseIterable, Identifiable {
     var displayName: String {
         switch self {
         case .mac: return "Mac"
+        case .windows: return "Windows"
         case .omarchy: return "Omarchy"
         }
     }
@@ -16,6 +40,7 @@ enum ConnectionKind: String, Codable, CaseIterable, Identifiable {
     var defaultPort: Int {
         switch self {
         case .mac: return 5900
+        case .windows: return 3389
         case .omarchy: return 22
         }
     }
@@ -45,11 +70,15 @@ struct Connection: Identifiable, Codable, Equatable, Hashable {
     var username: String
     /// Optional reference to a reusable SavedCredential in ConnectionStore.credentials.
     var credentialID: UUID?
+    /// Optional Windows/RDP domain (if omitted, `DOMAIN\user` in `username` is also supported).
+    var domain: String?
+    /// Optional Windows/RDP display scale percent (nil or 0 = Auto; otherwise 100/125/150/175/200).
+    var rdpScalePercent: Int?
     /// Only used by Omarchy (gliff); empty means remote default `"gliff-server"`.
     var serverBin: String = ""
     /// Legacy fallback flag preserved for decoding older saved connections.
     var useDefaultSSHKey: Bool = false
-    /// Pinned SSH server host key fingerprint ("SHA256:...") for Omarchy connections.
+    /// Pinned SSH host key (Omarchy) or TLS certificate (Windows RDP) fingerprint.
     var trustedHostKeyFingerprint: String?
     var trustedHostKeyType: String?
     /// Copy-on-write Keychain slot revision so host and credential updates flip atomically.
@@ -76,6 +105,10 @@ struct Connection: Identifiable, Codable, Equatable, Hashable {
 
     var effectivePort: Int {
         Self.validPortRange.contains(port) ? port : kind.defaultPort
+    }
+
+    var rdpDisplayScale: RdpDisplayScale {
+        RdpDisplayScale(rawValue: rdpScalePercent ?? 0) ?? .auto
     }
 
     var subtitle: String {

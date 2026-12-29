@@ -2,12 +2,13 @@
 
 Native iPhone & iPad remote desktop client for:
 - **macOS Screen Sharing (High Performance)** via `AppleHPBridge.xcframework`
+- **Windows / RDP** (FreeRDP 3, H.264/AVC444 via OpenH264, dynamic display, audio, clipboard) via `RdpBridge.xcframework`
 - **Omarchy / Hyprland (`gliff`)** over embedded SSH via `GliffBridge.xcframework`
 
 ## Build on macOS
 
 ```bash
-# 1. Build Go & Rust XCFrameworks (requires Xcode, Go 1.27+, Rust + iOS targets)
+# 1. Build Go, Rust & FreeRDP 3 XCFrameworks (requires Xcode, Go 1.27+, Rust + iOS targets, CMake, Ninja)
 scripts/build-xcframeworks.sh
 
 # 2. Build for iOS Simulator (no signing needed)

@@ -12,6 +12,8 @@ struct ConnectionEditorView: View {
     @State private var username: String = ""
     @State private var password: String = ""
     @State private var selectedCredentialID: UUID?
+    @State private var domain: String = ""
+    @State private var rdpDisplayScale: RdpDisplayScale = .auto
     @State private var serverBin: String = ""
     @State private var includeCustomPrivateKey: Bool = false
     @State private var customPrivateKey: String = ""
@@ -88,8 +90,8 @@ struct ConnectionEditorView: View {
                             Text(selectedCred.username)
                                 .foregroundStyle(.secondary)
                         }
-                        if selectedCredentialMissingMacPassword {
-                            Text("This credential has no password. Mac Screen Sharing requires a password.")
+                        if selectedCredentialMissingPassword {
+                            Text("This credential has no password. \(kind.displayName) connections require a password.")
                                 .font(.footnote)
                                 .foregroundStyle(.red)
                         }
@@ -124,6 +126,36 @@ struct ConnectionEditorView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(showPassword ? "Hide Password" : "Show Password")
+                            }
+                        }
+                    }
+                    if kind == .windows {
+                        LabeledContent("Domain") {
+                            TextField("Optional", text: $domain)
+                                .multilineTextAlignment(.trailing)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                    }
+                }
+
+                if kind == .windows {
+                    Section("Display") {
+                        Picker("Scale", selection: $rdpDisplayScale) {
+                            ForEach(RdpDisplayScale.allCases) { option in
+                                Text(option.displayName).tag(option)
+                            }
+                        }
+                    }
+
+                    if let fp = trustedFingerprint, !fp.isEmpty {
+                        Section("Trusted TLS Certificate") {
+                            Text(fp)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                            Button("Forget Certificate", role: .destructive) {
+                                trustedFingerprint = nil
+                                trustedKeyType = nil
                             }
                         }
                     }
@@ -203,7 +235,7 @@ struct ConnectionEditorView: View {
     }
 
     private var passwordPlaceholder: String {
-        kind == .mac ? "Required" : "Optional"
+        (kind == .mac || kind == .windows) ? "Required" : "Optional"
     }
 
     private var parsedPort: Int? {
@@ -216,7 +248,7 @@ struct ConnectionEditorView: View {
 
     private var availableCredentials: [SavedCredential] {
         switch kind {
-        case .mac:
+        case .mac, .windows:
             return store.credentials.filter {
                 store.hasSavedPassword(for: $0) || $0.id == selectedCredentialID
             }
@@ -230,15 +262,23 @@ struct ConnectionEditorView: View {
         return store.credential(for: id)
     }
 
-    private var selectedCredentialMissingMacPassword: Bool {
-        guard kind == .mac, let cred = selectedCredential else { return false }
+    private var selectedCredentialMissingPassword: Bool {
+        guard (kind == .mac || kind == .windows), let cred = selectedCredential else { return false }
         return !store.hasSavedPassword(for: cred)
+    }
+
+    private var missingCustomWindowsPassword: Bool {
+        kind == .windows && selectedCredential == nil && credentialsLoaded && password.isEmpty
     }
 
     private var canSave: Bool {
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasValidUser = selectedCredential != nil || !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return !h.isEmpty && hasValidUser && parsedPort != nil && !selectedCredentialMissingMacPassword
+        return !h.isEmpty
+            && hasValidUser
+            && parsedPort != nil
+            && !selectedCredentialMissingPassword
+            && !missingCustomWindowsPassword
     }
 
     private func loadInitial() {
@@ -250,6 +290,8 @@ struct ConnectionEditorView: View {
         host = existing.host
         portText = Connection.validPortRange.contains(existing.port) ? String(existing.port) : ""
         username = store.resolvedUsername(for: existing)
+        domain = existing.domain ?? ""
+        rdpDisplayScale = existing.rdpDisplayScale
         serverBin = existing.serverBin
         trustedFingerprint = existing.trustedHostKeyFingerprint
         trustedKeyType = existing.trustedHostKeyType
@@ -295,6 +337,9 @@ struct ConnectionEditorView: View {
         conn.port = validPort
         conn.username = resolvedUser
         conn.credentialID = selectedCredential?.id
+        let trimmedDomain = domain.trimmingCharacters(in: .whitespacesAndNewlines)
+        conn.domain = (kind == .windows && !trimmedDomain.isEmpty) ? trimmedDomain : nil
+        conn.rdpScalePercent = (kind == .windows && rdpDisplayScale != .auto) ? rdpDisplayScale.rawValue : nil
         conn.serverBin = serverBin.trimmingCharacters(in: .whitespacesAndNewlines)
         conn.trustedHostKeyFingerprint = trustedFingerprint
         conn.trustedHostKeyType = trustedKeyType

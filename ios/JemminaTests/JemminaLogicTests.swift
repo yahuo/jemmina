@@ -582,4 +582,258 @@ final class JemminaLogicTests: XCTestCase {
         let deletedSecret = try KeychainStore.loadData(account: KeychainStore.savedCredentialAccount(for: cred.id, revision: rev2))
         XCTAssertNil(deletedSecret)
     }
+
+    // MARK: - Windows RDP Logic
+
+    func testEvdevToRdpScancodeMapping() {
+        // Standard keys 1..83 match AT Set 1
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevEsc), 0x01)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevEnter), 0x1C)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevLeftCtrl), 0x1D)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevA), 0x1E)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevLeftShift), 0x2A)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevLeftAlt), 0x38)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevSpace), 0x39)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevF11), 0x57)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevF12), 0x58)
+
+        // Extended keys carry 0x100 flag
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevKPEnter), 0x11C)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevRightCtrl), 0x11D)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevKPSlash), 0x135)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevRightAlt), 0x138)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevHome), 0x147)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevUp), 0x148)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevPageUp), 0x149)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevLeft), 0x14B)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevRight), 0x14D)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevEnd), 0x14F)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevDown), 0x150)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevPageDown), 0x151)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevDelete), 0x153)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevLeftMeta), 0x15B)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(KeyMap.evdevRightMeta), 0x15C)
+
+        // Unknown evdev returns 0
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(0), 0)
+        XCTAssertEqual(KeyMap.evdevToRdpScancode(999), 0)
+    }
+
+    func testRdpDesktopSizeForBoundsEvenWidthAndMaxArea() {
+        // Invalid tiny viewport falls back to 1280x800
+        XCTAssertEqual(CoordinateMapper.rdpDesktopSizeFor(pixels: .zero), CGSize(width: 1280, height: 800))
+
+        // Odd width is rounded down to even
+        XCTAssertEqual(
+            CoordinateMapper.rdpDesktopSizeFor(pixels: CGSize(width: 1179, height: 2556)),
+            CGSize(width: 1178, height: 2556)
+        )
+
+        // Small dimension clamps to 200
+        XCTAssertEqual(
+            CoordinateMapper.rdpDesktopSizeFor(pixels: CGSize(width: 100, height: 150)),
+            CGSize(width: 200, height: 200)
+        )
+
+        // Max area scales down proportionally while staying even width and <= maxArea
+        let maxArea: UInt64 = 1920 * 1080
+        let scaled = CoordinateMapper.rdpDesktopSizeFor(
+            pixels: CGSize(width: 3840, height: 2160),
+            maxArea: maxArea
+        )
+        XCTAssertEqual(Int(scaled.width) % 2, 0)
+        XCTAssertLessThanOrEqual(UInt64(scaled.width) * UInt64(scaled.height), maxArea)
+        XCTAssertEqual(scaled, CGSize(width: 1920, height: 1080))
+    }
+
+    func testPixelAlignedFitRectShowsMatchingDesktopOneToOne() {
+        // iPhone Air @3x landscape: desktop sized to the safe area maps 1:1 onto it.
+        let landscape = CoordinateMapper.pixelAlignedFitRect(
+            videoSize: CGSize(width: 2328, height: 1200),
+            in: CGRect(x: 68, y: 0, width: 776, height: 400),
+            displayScale: 3
+        )
+        XCTAssertEqual(landscape.minX * 3, 204, accuracy: 0.0001)
+        XCTAssertEqual(landscape.minY * 3, 0, accuracy: 0.0001)
+        XCTAssertEqual(landscape.width * 3, 2328, accuracy: 0.0001)
+        XCTAssertEqual(landscape.height * 3, 1200, accuracy: 0.0001)
+
+        // Odd pixel width (1179 -> 1178 desktop): still 1:1, origin on a whole pixel, inside the container.
+        let container = CGRect(x: 0, y: 59, width: 393, height: 759)
+        let portrait = CoordinateMapper.pixelAlignedFitRect(
+            videoSize: CGSize(width: 1178, height: 2277),
+            in: container,
+            displayScale: 3
+        )
+        XCTAssertEqual(portrait.width * 3, 1178, accuracy: 0.0001)
+        XCTAssertEqual(portrait.height * 3, 2277, accuracy: 0.0001)
+        let originX = portrait.minX * 3
+        XCTAssertEqual(originX, originX.rounded(), accuracy: 0.0001)
+        XCTAssertGreaterThanOrEqual(portrait.minX, container.minX - 0.0001)
+        XCTAssertLessThanOrEqual(portrait.maxX, container.maxX + 0.0001)
+    }
+
+    func testFollowOffsetClampsAgainstEdgesOfOffCenterVideoRect() {
+        let viewport = CGSize(width: 912, height: 420)
+        func offsetY(rect: CGRect, cursorY: CGFloat) -> CGFloat {
+            CoordinateMapper.followOffset(
+                normalizedCursor: CGPoint(x: 0.5, y: cursorY),
+                currentOffset: .zero,
+                baseVideoRect: rect,
+                viewportSize: viewport,
+                zoom: 2
+            ).y
+        }
+
+        // RDP rect in the safe area (y 0...400 of 420): both remote edges stay reachable at 2x.
+        let safeArea = CGRect(x: 68, y: 0, width: 776, height: 400)
+        XCTAssertEqual(offsetY(rect: safeArea, cursorY: 0), 210, accuracy: 0.0001)
+        XCTAssertEqual(offsetY(rect: safeArea, cursorY: 1), -170, accuracy: 0.0001)
+
+        // Centered rect keeps the symmetric limit (scaled 800 - viewport 420) / 2.
+        let centered = CGRect(x: 68, y: 10, width: 776, height: 400)
+        XCTAssertEqual(offsetY(rect: centered, cursorY: 0), 190, accuracy: 0.0001)
+        XCTAssertEqual(offsetY(rect: centered, cursorY: 1), -190, accuracy: 0.0001)
+
+        // Centered rect still smaller than the viewport after zoom stays unpanned.
+        let narrow = CoordinateMapper.followOffset(
+            normalizedCursor: CGPoint(x: 0, y: 0.5),
+            currentOffset: CGPoint(x: 50, y: 0),
+            baseVideoRect: CGRect(x: 356, y: 0, width: 200, height: 420),
+            viewportSize: viewport,
+            zoom: 2
+        )
+        XCTAssertEqual(narrow.x, 0, accuracy: 0.0001)
+    }
+
+    func testRdpAutoScaleCapsAndQuantizesToWindowsSteps() throws {
+        // iPhone Air @3x landscape/portrait -> 150%
+        XCTAssertEqual(CoordinateMapper.rdpScaleFor(pixels: CGSize(width: 2328, height: 1200), displayScale: 3.0), 1.5, accuracy: 0.0001)
+        XCTAssertEqual(CoordinateMapper.rdpScaleFor(pixels: CGSize(width: 1200, height: 2328), displayScale: 3.0), 1.5, accuracy: 0.0001)
+        // Small iPhone @2x -> 100%
+        XCTAssertEqual(CoordinateMapper.rdpScaleFor(pixels: CGSize(width: 1334, height: 750), displayScale: 2.0), 1.0, accuracy: 0.0001)
+        // iPad Pro 13" @2x -> 200%
+        XCTAssertEqual(CoordinateMapper.rdpScaleFor(pixels: CGSize(width: 2732, height: 2048), displayScale: 2.0), 2.0, accuracy: 0.0001)
+        // 1x display never exceeds 100%
+        XCTAssertEqual(CoordinateMapper.rdpScaleFor(pixels: CGSize(width: 1920, height: 1080), displayScale: 1.0), 1.0, accuracy: 0.0001)
+
+        // Manual overrides take precedence over Auto
+        XCTAssertEqual(CoordinateMapper.rdpScaleFor(pixels: CGSize(width: 2328, height: 1200), displayScale: 3.0, override: .p100), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(CoordinateMapper.rdpScaleFor(pixels: CGSize(width: 2328, height: 1200), displayScale: 3.0, override: .p125), 1.25, accuracy: 0.0001)
+        XCTAssertEqual(CoordinateMapper.rdpScaleFor(pixels: CGSize(width: 2328, height: 1200), displayScale: 3.0, override: .p175), 1.75, accuracy: 0.0001)
+        XCTAssertEqual(CoordinateMapper.rdpScaleFor(pixels: CGSize(width: 2328, height: 1200), displayScale: 3.0, override: .p200), 2.0, accuracy: 0.0001)
+
+        // Store persists manual RDP scale and clears it back to nil for Auto
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jemmina-rdp-scale-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = ConnectionStore(directory: tempDir)
+        let conn = Connection(name: "Win", kind: .windows, host: "winbox.local", port: 3389, username: "yahuo")
+        try store.save(conn, password: "pw", privateKeyPEM: nil, passphrase: nil)
+        defer {
+            if let saved = store.connection(for: conn.id) {
+                store.delete(saved)
+            }
+        }
+        XCTAssertEqual(store.connection(for: conn.id)?.rdpDisplayScale, .auto)
+        store.setRdpDisplayScale(.p175, for: conn.id)
+        let reloaded = ConnectionStore(directory: tempDir)
+        XCTAssertEqual(reloaded.connection(for: conn.id)?.rdpDisplayScale, .p175)
+        reloaded.setRdpDisplayScale(.auto, for: conn.id)
+        let reloadedAuto = ConnectionStore(directory: tempDir)
+        XCTAssertNil(reloadedAuto.connection(for: conn.id)?.rdpScalePercent)
+        XCTAssertEqual(reloadedAuto.connection(for: conn.id)?.rdpDisplayScale, .auto)
+    }
+
+    func testWindowsConnectionDefaultsAndCredentialPasswordConstraint() throws {
+        let win = Connection(name: "Office PC", kind: .windows, host: "winbox.local", port: 0, username: "yahuo", domain: "CORP")
+        XCTAssertEqual(win.effectivePort, 3389)
+        XCTAssertEqual(win.kind.displayName, "Windows")
+        XCTAssertEqual(win.domain, "CORP")
+
+        // TLS certificate prompt detection
+        let tlsPrompt = HostKeyPrompt.unknown(host: "winbox.local", port: 3389, keyType: "TLS", fingerprint: "aa:bb:cc")
+        XCTAssertTrue(tlsPrompt.isTLSCertificate)
+        let sshPrompt = HostKeyPrompt.unknown(host: "omarchy.local", port: 22, keyType: "ssh-ed25519", fingerprint: "SHA256:abc")
+        XCTAssertFalse(sshPrompt.isTLSCertificate)
+
+        // Clearing password on a SavedCredential referenced by a Windows connection must be rejected
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jemmina-win-cred-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ConnectionStore(directory: tempDir)
+        let pair = try ConnectionStore.generateEd25519KeyPair(comment: "win-test")
+        let cred = SavedCredential(name: "Corp", username: "yahuo", sshPublicKey: pair.publicKeyLine)
+        try store.saveCredential(cred, password: "secret", privateKeyPEM: pair.privateKeyPEM, passphrase: "")
+        defer {
+            if let current = store.credential(for: cred.id) {
+                try? store.deleteCredential(current)
+            }
+        }
+        let savedCred = try XCTUnwrap(store.credential(for: cred.id))
+        let winConn = Connection(name: "Win", kind: .windows, host: "winbox.local", port: 3389, username: "yahuo", credentialID: savedCred.id)
+        try store.save(winConn, password: nil, privateKeyPEM: nil, passphrase: nil)
+
+        XCTAssertThrowsError(try store.saveCredential(savedCred, password: "", privateKeyPEM: nil, passphrase: nil))
+        XCTAssertEqual(store.password(for: winConn), "secret")
+    }
+
+    func testVideoPipelineBGRAFrameEnqueueAndAudioPCM16Pipeline() {
+        let video = VideoDisplayPipeline()
+        let frame = [UInt8](repeating: 0xFF, count: 64 * 32 * 4)
+        frame.withUnsafeBufferPointer { buf in
+            video.enqueueBGRAFrame(bytes: buf.baseAddress!, width: 64, height: 32, stride: 64 * 4)
+        }
+        video.reset()
+        video.invalidate()
+
+        let audio = AudioPlaybackPipeline()
+        audio.configurePCM(sampleRate: 44100, channels: 2, bitsPerSample: 16)
+        let pcm = [UInt8](repeating: 0, count: 480 * 4)
+        pcm.withUnsafeBufferPointer { buf in
+            audio.enqueuePCM16(bytes: buf.baseAddress!, length: buf.count)
+        }
+        audio.isMuted = true
+        XCTAssertTrue(audio.isMuted)
+        audio.invalidate()
+    }
+
+    func testRdpSessionReportsDisconnectOnRefusedLoopbackAndCleansUp() throws {
+        final class DelegateSpy: RemoteSessionDelegate {
+            let exp: XCTestExpectation
+            var states: [SessionState] = []
+            init(exp: XCTestExpectation) { self.exp = exp }
+            func session(_ session: any RemoteSession, didChangeState state: SessionState) {
+                states.append(state)
+                if case .disconnected = state {
+                    exp.fulfill()
+                }
+            }
+            func session(_ session: any RemoteSession, didUpdateVideoSize size: CGSize) {}
+            func session(_ session: any RemoteSession, didUpdateCursor cursor: CursorState) {}
+            func session(_ session: any RemoteSession, didReceiveClipboardText text: String) {}
+            func session(_ session: any RemoteSession, didReceiveClipboardImage pngData: Data) {}
+            func session(_ session: any RemoteSession, didEncounterHostKey prompt: HostKeyPrompt) {}
+        }
+
+        let exp = expectation(description: "RDP session transitions to disconnected on refused port")
+        let spy = DelegateSpy(exp: exp)
+        let conn = Connection(name: "Loopback", kind: .windows, host: "127.0.0.1", port: 1, username: "test")
+        let session = RdpSession(connection: conn, password: "pw", videoPipeline: VideoDisplayPipeline())
+        session.delegate = spy
+        session.connect(viewportPixels: CGSize(width: 1280, height: 800), scale: 2, largestScreenSide: 1280)
+
+        wait(for: [exp], timeout: 10)
+        XCTAssertTrue(spy.states.contains(.connecting))
+        guard case .disconnected(let err) = spy.states.last else {
+            return XCTFail("Expected disconnected state, got \(spy.states)")
+        }
+        let message = try XCTUnwrap(err)
+        XCTAssertFalse(
+            message.localizedCaseInsensitiveContains("PRE_CONNECT"),
+            "Channels must load cleanly before TCP connect; got: \(message)"
+        )
+        session.disconnect()
+    }
 }

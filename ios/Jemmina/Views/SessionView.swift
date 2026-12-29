@@ -9,6 +9,7 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
     @Published private(set) var sessionGeneration: Int = 0
     @Published private(set) var zoomScale: CGFloat = 1.0
     @Published private(set) var isAudioMuted: Bool = false
+    @Published private(set) var rdpDisplayScale: RdpDisplayScale = .auto
     @Published private(set) var transientNotice: String?
 
     var onToggleToolbar: (() -> Void)?
@@ -27,7 +28,9 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
     init(store: ConnectionStore, connectionID: UUID) {
         self.store = store
         self.connectionID = connectionID
-        self.title = store.connection(for: connectionID)?.title ?? "Session"
+        let initialConn = store.connection(for: connectionID)
+        self.title = initialConn?.title ?? "Session"
+        self.rdpDisplayScale = initialConn?.rdpDisplayScale ?? .auto
         self.session = makeSession()
         self.session.delegate = self
     }
@@ -44,6 +47,14 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
         switch conn.kind {
         case .mac:
             let session = AppleHPSession(
+                connection: effectiveConn,
+                password: store.password(for: conn),
+                videoPipeline: pipeline
+            )
+            session.isAudioMuted = isAudioMuted
+            return session
+        case .windows:
+            let session = RdpSession(
                 connection: effectiveConn,
                 password: store.password(for: conn),
                 videoPipeline: pipeline
@@ -218,6 +229,13 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
         session.isAudioMuted = isAudioMuted
     }
 
+    func setRdpDisplayScale(_ scale: RdpDisplayScale) {
+        guard rdpDisplayScale != scale else { return }
+        rdpDisplayScale = scale
+        store.setRdpDisplayScale(scale, for: connectionID)
+        session.setRdpDisplayScale(scale)
+    }
+
     func updateZoomScale(_ scale: CGFloat) {
         if abs(zoomScale - scale) > 0.005 {
             zoomScale = scale
@@ -310,7 +328,17 @@ struct SessionView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .top) {
-                RemoteCanvasRepresentable(controller: controller, pointerInputMode: pointerInputMode)
+                RemoteCanvasRepresentable(
+                    controller: controller,
+                    pointerInputMode: pointerInputMode,
+                    // The RDP desktop is sized to `geo.size`; show it 1:1 in that same rect.
+                    pixelAlignedVideoFrame: controller.session.kind == .windows
+                        ? CGRect(
+                            origin: CGPoint(x: geo.safeAreaInsets.leading, y: geo.safeAreaInsets.top),
+                            size: geo.size
+                        )
+                        : nil
+                )
                     .ignoresSafeArea()
                     .onAppear {
                         controller.onToggleToolbar = {
@@ -367,9 +395,13 @@ struct SessionView: View {
         .alert(item: $controller.hostKeyPrompt) { prompt in
             switch prompt {
             case .unknown(let host, let port, let keyType, let fingerprint):
+                let title = prompt.isTLSCertificate ? "Trust Server Certificate?" : "Trust SSH Host Key?"
+                let detail = prompt.isTLSCertificate
+                    ? "\(host):\(port)\nSHA-256 Fingerprint:\n\(fingerprint)"
+                    : "\(host):\(port)\n\(keyType)\n\(fingerprint)"
                 return Alert(
-                    title: Text("Trust SSH Host Key?"),
-                    message: Text("\(host):\(port)\n\(keyType)\n\(fingerprint)"),
+                    title: Text(title),
+                    message: Text(detail),
                     primaryButton: .default(Text("Trust & Connect")) {
                         controller.acceptUnknownHostKey(keyType: keyType, fingerprint: fingerprint)
                     },
@@ -378,9 +410,13 @@ struct SessionView: View {
                     }
                 )
             case .mismatch(let host, let port, let keyType, let expected, let actual):
+                let title = prompt.isTLSCertificate ? "Server Certificate Changed!" : "SSH Host Key Changed!"
+                let detail = prompt.isTLSCertificate
+                    ? "Connection to \(host):\(port) was refused because the server certificate changed.\n\nExpected: \(expected)\nReceived: \(actual)\n\nIf this change is expected, forget the saved certificate in the connection editor."
+                    : "Connection to \(host):\(port) was refused because the host key changed.\n\nExpected: \(expected)\nReceived (\(keyType)): \(actual)\n\nIf this change is expected, forget the saved host key in the connection editor."
                 return Alert(
-                    title: Text("SSH Host Key Changed!"),
-                    message: Text("Connection to \(host):\(port) was refused because the host key changed.\n\nExpected: \(expected)\nReceived (\(keyType)): \(actual)\n\nIf this change is expected, forget the saved host key in the connection editor."),
+                    title: Text(title),
+                    message: Text(detail),
                     dismissButton: .cancel(Text("Close")) {
                         onClose()
                     }
@@ -475,7 +511,30 @@ struct SessionView: View {
             }
             .accessibilityLabel(pointerInputMode == .directTouch ? "Direct Touch Mode" : "Trackpad Mode")
 
-            if controller.session.kind == .mac {
+            if controller.session.kind == .windows {
+                Menu {
+                    ForEach(RdpDisplayScale.allCases) { option in
+                        Button {
+                            controller.setRdpDisplayScale(option)
+                        } label: {
+                            if controller.rdpDisplayScale == option {
+                                Label(option.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(option.displayName)
+                            }
+                        }
+                    }
+                } label: {
+                    Text(controller.rdpDisplayScale.displayName)
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.white.opacity(0.18), in: Capsule())
+                }
+                .accessibilityLabel("Display Scale \(controller.rdpDisplayScale.displayName)")
+            }
+
+            if controller.session.kind == .mac || controller.session.kind == .windows {
                 Button {
                     controller.toggleAudioMute()
                 } label: {
@@ -610,10 +669,12 @@ struct SessionView: View {
 private struct RemoteCanvasRepresentable: UIViewRepresentable {
     @ObservedObject var controller: SessionController
     let pointerInputMode: PointerInputMode
+    let pixelAlignedVideoFrame: CGRect?
 
     func makeUIView(context: Context) -> RemoteCanvasView {
         let view = RemoteCanvasView(session: controller.session)
         view.pointerInputMode = pointerInputMode
+        view.pixelAlignedVideoFrame = pixelAlignedVideoFrame
         controller.attachCanvas(view)
         return view
     }
@@ -622,6 +683,7 @@ private struct RemoteCanvasRepresentable: UIViewRepresentable {
         _ = controller.sessionGeneration
         uiView.updateSession(controller.session)
         uiView.pointerInputMode = pointerInputMode
+        uiView.pixelAlignedVideoFrame = pixelAlignedVideoFrame
         controller.attachCanvas(uiView)
     }
 }

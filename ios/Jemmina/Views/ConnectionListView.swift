@@ -151,6 +151,15 @@ struct ConnectionListView: View {
                     Color.primary.opacity(0.1),
                     in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                 )
+        case .windows:
+            Image(systemName: "square.grid.2x2.fill")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Color.blue)
+                .frame(width: 36, height: 36)
+                .background(
+                    Color.blue.opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                )
         case .omarchy:
             Image("OmarchyLogo")
                 .resizable()

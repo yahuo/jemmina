@@ -195,6 +195,12 @@ final class ConnectionStore: ObservableObject {
         persistBestEffort()
     }
 
+    func setRdpDisplayScale(_ scale: RdpDisplayScale, for connectionID: UUID) {
+        guard let idx = connections.firstIndex(where: { $0.id == connectionID }) else { return }
+        connections[idx].rdpScalePercent = (scale == .auto) ? nil : scale.rawValue
+        persistBestEffort()
+    }
+
     func connection(for id: UUID) -> Connection? {
         connections.first { $0.id == id }
     }
@@ -249,12 +255,12 @@ final class ConnectionStore: ObservableObject {
                 )
             }
             if secrets.password.isEmpty,
-               connectionsUsing(credential.id).contains(where: { $0.kind == .mac })
+               connectionsUsing(credential.id).contains(where: { $0.kind == .mac || $0.kind == .windows })
             {
                 throw NSError(
                     domain: "Jemmina.Credential",
                     code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Password cannot be empty while this credential is used by a Mac machine."]
+                    userInfo: [NSLocalizedDescriptionKey: "Password cannot be empty while this credential is used by a Mac or Windows machine."]
                 )
             }
             updatedSecrets = secrets

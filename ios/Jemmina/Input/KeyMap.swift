@@ -388,6 +388,38 @@ enum KeyMap {
         }
     }
 
+    // MARK: - Linux evdev -> RDP scancode (0x100 bit marks extended keys)
+
+    static func evdevToRdpScancode(_ evdev: UInt32) -> UInt32 {
+        switch evdev {
+        case evdevEsc...evdevKPDot:
+            // Evdev 1..83 match IBM Enhanced AT Set 1 scancodes 0x01..0x53.
+            return evdev
+        case evdev102nd: return 0x56
+        case evdevF11: return 0x57
+        case evdevF12: return 0x58
+        case evdevKPEqual: return 0x59
+
+        // Extended keys (0x100 flag for freerdp_input_send_keyboard_event_ex)
+        case evdevKPEnter: return 0x11C
+        case evdevRightCtrl: return 0x11D
+        case evdevKPSlash: return 0x135
+        case evdevRightAlt: return 0x138
+        case evdevHome: return 0x147
+        case evdevUp: return 0x148
+        case evdevPageUp: return 0x149
+        case evdevLeft: return 0x14B
+        case evdevRight: return 0x14D
+        case evdevEnd: return 0x14F
+        case evdevDown: return 0x150
+        case evdevPageDown: return 0x151
+        case evdevDelete: return 0x153
+        case evdevLeftMeta: return 0x15B
+        case evdevRightMeta: return 0x15C
+        default: return 0
+        }
+    }
+
     // MARK: - US ASCII -> (evdev, needsShift)
 
     struct KeyStroke: Equatable {
