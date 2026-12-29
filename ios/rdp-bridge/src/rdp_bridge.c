@@ -11,11 +11,13 @@
 #include <freerdp/addin.h>
 #include <freerdp/channels/cliprdr.h>
 #include <freerdp/channels/disp.h>
+#include <freerdp/channels/rdpei.h>
 #include <freerdp/channels/rdpsnd.h>
 #include <freerdp/client.h>
 #include <freerdp/client/channels.h>
 #include <freerdp/client/cliprdr.h>
 #include <freerdp/client/disp.h>
+#include <freerdp/client/rdpei.h>
 #include <freerdp/client/rdpsnd.h>
 #include <freerdp/error.h>
 #include <freerdp/freerdp.h>
@@ -24,6 +26,7 @@
 #include <freerdp/input.h>
 #include <winpr/crt.h>
 #include <winpr/synch.h>
+#include <winpr/sysinfo.h>
 #include <winpr/wlog.h>
 
 typedef enum {
@@ -32,7 +35,11 @@ typedef enum {
     INPUT_KEY = 2,
     INPUT_VIEWPORT = 3,
     INPUT_CLIPBOARD = 4,
+    INPUT_TOUCH = 5,
 } InputKind;
+
+/* The RDPEI channel sends at most one touch frame per this many milliseconds. */
+#define TOUCH_FRAME_MS 20
 
 typedef struct InputItem {
     InputKind kind;
@@ -43,6 +50,8 @@ typedef struct InputItem {
     int32_t delta_y;
     uint32_t scancode;
     int32_t down;
+    int32_t touch_id;
+    int32_t touch_phase;
     int32_t width;
     int32_t height;
     float scale;
@@ -94,6 +103,17 @@ typedef struct RdpBridgeSession {
     float wanted_scale;
     bool cert_rejected;
     bool auth_failed;
+    RdpeiClientContext *rdpei;
+    struct {
+        bool active;
+        int32_t x;
+        int32_t y;
+    } touches[RDP_TOUCH_MAX_CONTACTS];
+    int32_t touch_count;
+    UINT64 touch_tick;
+
+    /* Written by the worker thread, read by rdp_touch_supported */
+    atomic_bool touch_supported;
 
     /* Shared between worker thread and cliprdr channel thread */
     pthread_mutex_t clipboard_mutex;
@@ -559,6 +579,13 @@ static UINT cb_disp_caps(DispClientContext *disp, UINT32 max_monitors, UINT32 fa
 
 /* Channel pub/sub handlers */
 
+static void reset_touch(RdpBridgeSession *s) {
+    atomic_store(&s->touch_supported, false);
+    s->rdpei = NULL;
+    memset(s->touches, 0, sizeof(s->touches));
+    s->touch_count = 0;
+}
+
 static void cb_channel_connected(void *context, const ChannelConnectedEventArgs *event) {
     rdpContext *ctx = (rdpContext *)context;
     RdpBridgeSession *s = session_of(ctx);
@@ -590,6 +617,11 @@ static void cb_channel_connected(void *context, const ChannelConnectedEventArgs 
             pthread_mutex_unlock(&s->display_mutex);
             return;
         }
+        if (strcmp(event->name, RDPEI_DVC_CHANNEL_NAME) == 0) {
+            s->rdpei = (RdpeiClientContext *)event->pInterface;
+            atomic_store(&s->touch_supported, s->rdpei != NULL);
+            return;
+        }
     }
     freerdp_client_OnChannelConnectedEventHandler(context, event);
 }
@@ -614,6 +646,10 @@ static void cb_channel_disconnected(void *context, const ChannelDisconnectedEven
             s->sent_height = 0;
             s->sent_scale = 0;
             pthread_mutex_unlock(&s->display_mutex);
+            return;
+        }
+        if (strcmp(event->name, RDPEI_DVC_CHANNEL_NAME) == 0) {
+            reset_touch(s);
             return;
         }
     }
@@ -846,6 +882,64 @@ static void send_wheel_axis(rdpInput *to, int32_t amount, UINT16 wheel_flag, UIN
     }
 }
 
+static void dispatch_touch(RdpBridgeSession *s, const InputItem *item, int32_t x, int32_t y) {
+    RdpeiClientContext *rdpei = s->rdpei;
+    int32_t id = item->touch_id;
+    if (!rdpei || id < 1 || id > RDP_TOUCH_MAX_CONTACTS) return;
+    bool active = s->touches[id - 1].active;
+    INT32 contact = 0;
+
+    switch (item->touch_phase) {
+    case RDP_TOUCH_DOWN:
+        if (active) return;
+        (void)rdpei->TouchBegin(rdpei, id, x, y, &contact);
+        s->touches[id - 1].active = true;
+        s->touch_count += 1;
+        s->touch_tick = GetTickCount64();
+        break;
+    case RDP_TOUCH_MOVE:
+        /* The new position goes out with the next refresh_touches frame. */
+        if (!active) return;
+        break;
+    case RDP_TOUCH_UP:
+    case RDP_TOUCH_CANCEL:
+        if (!active) return;
+        if (item->touch_phase == RDP_TOUCH_UP) {
+            (void)rdpei->TouchEnd(rdpei, id, x, y, &contact);
+        } else {
+            (void)rdpei->TouchCancel(rdpei, id, x, y, &contact);
+        }
+        s->touches[id - 1].active = false;
+        s->touch_count -= 1;
+        break;
+    default:
+        return;
+    }
+    s->touches[id - 1].x = x;
+    s->touches[id - 1].y = y;
+}
+
+/* With synchronous channels rdpei only sends a frame when a contact changes. Report every contact that is
+   down once per frame interval, as its own thread does in async mode, so a resting finger stays down on the
+   server (press and hold). Finger moves ride the same frame. */
+static void refresh_touches(RdpBridgeSession *s) {
+    if (s->touch_count == 0 || !s->rdpei) return;
+    UINT64 now = GetTickCount64();
+    if (now - s->touch_tick < TOUCH_FRAME_MS) return;
+    s->touch_tick = now;
+    for (int32_t i = 0; i < RDP_TOUCH_MAX_CONTACTS; ++i) {
+        if (!s->touches[i].active) continue;
+        INT32 contact = 0;
+        (void)s->rdpei->TouchUpdate(s->rdpei, i + 1, s->touches[i].x, s->touches[i].y, &contact);
+    }
+}
+
+static DWORD touch_wait_timeout(const RdpBridgeSession *s) {
+    if (s->touch_count == 0) return INFINITE;
+    UINT64 elapsed = GetTickCount64() - s->touch_tick;
+    return elapsed >= TOUCH_FRAME_MS ? 0 : (DWORD)(TOUCH_FRAME_MS - elapsed);
+}
+
 static void dispatch_input(RdpBridgeSession *s, rdpContext *context, InputItem *item) {
     rdpInput *to = context->input;
     int32_t dw = (int32_t)freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopWidth);
@@ -902,6 +996,9 @@ static void dispatch_input(RdpBridgeSession *s, rdpContext *context, InputItem *
             offer_clipboard_locked(s, s->clipboard);
         }
         pthread_mutex_unlock(&s->clipboard_mutex);
+        break;
+    case INPUT_TOUCH:
+        dispatch_touch(s, item, x, y);
         break;
     }
 }
@@ -1014,6 +1111,7 @@ static void *worker_thread_main(void *arg) {
     freerdp_settings_set_bool(settings, FreeRDP_SynchronousDynamicChannels, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_AudioPlayback, s->enable_audio ? TRUE : FALSE);
     freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_MultiTouchInput, TRUE);
     freerdp_set_connection_type(settings, CONNECTION_TYPE_AUTODETECT);
 
     s->wanted_width = s->init_width;
@@ -1051,7 +1149,7 @@ static void *worker_thread_main(void *arg) {
                 snprintf(disconnect_err, sizeof(disconnect_err), "The connection was lost.");
                 break;
             }
-            WaitForMultipleObjects(count + 1, handles, FALSE, INFINITE);
+            WaitForMultipleObjects(count + 1, handles, FALSE, touch_wait_timeout(s));
             ResetEvent(s->wake_event);
 
             if (atomic_load(&s->stopping)) break;
@@ -1061,6 +1159,7 @@ static void *worker_thread_main(void *arg) {
                 dispatch_input(s, context, it);
             }
             free_input_list(inputs);
+            refresh_touches(s);
 
             apply_viewport(s, context);
 
@@ -1118,6 +1217,8 @@ static void *worker_thread_main(void *arg) {
     s->display = NULL;
     s->display_ready = false;
     pthread_mutex_unlock(&s->display_mutex);
+
+    reset_touch(s);
 
     freerdp_client_context_free(context);
     return NULL;
@@ -1182,6 +1283,7 @@ uint64_t rdp_session_create(
     s->init_scale = cfg->scale >= 1.0f ? cfg->scale : 1.0f;
     s->enable_audio = cfg->enable_audio != 0;
     atomic_init(&s->stopping, false);
+    atomic_init(&s->touch_supported, false);
 
     s->wake_event = CreateEvent(NULL, TRUE, FALSE, NULL);
     if (!s->host || !s->username || !s->domain || !s->password || !s->wake_event) {
@@ -1308,6 +1410,30 @@ void rdp_send_key(uint64_t handle, uint32_t rdp_scancode, int32_t down) {
     item->kind = INPUT_KEY;
     item->scancode = rdp_scancode;
     item->down = down ? 1 : 0;
+    enqueue_item(handle, item);
+}
+
+int32_t rdp_touch_supported(uint64_t handle) {
+    int32_t supported = 0;
+    pthread_mutex_lock(&g_table_mutex);
+    for (RdpBridgeSession *s = g_active_sessions; s; s = s->next_active) {
+        if (s->handle == handle) {
+            supported = atomic_load(&s->touch_supported) ? 1 : 0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_table_mutex);
+    return supported;
+}
+
+void rdp_send_touch(uint64_t handle, int32_t contact_id, int32_t phase, int32_t x, int32_t y) {
+    InputItem *item = (InputItem *)calloc(1, sizeof(InputItem));
+    if (!item) return;
+    item->kind = INPUT_TOUCH;
+    item->touch_id = contact_id;
+    item->touch_phase = phase;
+    item->x = x;
+    item->y = y;
     enqueue_item(handle, item);
 }
 

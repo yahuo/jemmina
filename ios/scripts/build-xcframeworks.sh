@@ -335,7 +335,9 @@ build_freerdp_slice() {
   local openssl_prefix="$3"
   local openh264_prefix="$4"
   local prefix="$5"
-  if [[ -f "$prefix/lib/libfreerdp3.a" && -f "$prefix/lib/libfreerdp-client3.a" && -f "$prefix/lib/libwinpr3.a" ]]; then
+  # The stamp marks a prefix built with the RDPEI (multi-touch) channel; older caches lack it and are rebuilt.
+  local stamp="$prefix/.with-rdpei"
+  if [[ -f "$stamp" && -f "$prefix/lib/libfreerdp3.a" && -f "$prefix/lib/libfreerdp-client3.a" && -f "$prefix/lib/libwinpr3.a" ]]; then
     return 0
   fi
 
@@ -416,6 +418,8 @@ build_freerdp_slice() {
     -DCHANNEL_DRDYNVC_CLIENT=ON \
     -DCHANNEL_RDPDR=ON \
     -DCHANNEL_RDPDR_CLIENT=ON \
+    -DCHANNEL_RDPEI=ON \
+    -DCHANNEL_RDPEI_CLIENT=ON \
     -DCHANNEL_RDPGFX=ON \
     -DCHANNEL_RDPGFX_CLIENT=ON \
     -DCHANNEL_RDPSND=ON \
@@ -428,7 +432,6 @@ build_freerdp_slice() {
     -DCHANNEL_PARALLEL=OFF \
     -DCHANNEL_PRINTER=OFF \
     -DCHANNEL_RAIL=OFF \
-    -DCHANNEL_RDPEI=OFF \
     -DCHANNEL_REMDESK=OFF \
     -DCHANNEL_SERIAL=OFF \
     -DCHANNEL_SMARTCARD=OFF \
@@ -440,6 +443,7 @@ build_freerdp_slice() {
 
   cmake --build "$build_sub" --parallel "$JOBS"
   cmake --install "$build_sub"
+  touch "$stamp"
 }
 
 build_rdp_slice_archive() {
