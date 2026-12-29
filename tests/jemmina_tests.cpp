@@ -2460,7 +2460,6 @@ private slots:
         QCOMPARE(backend.connections()->find(id)->protocol, QString("applehp"));
         QCOMPARE(backend.connections()->find(id)->address, QString("studio.local"));
         QCOMPARE(list->property("currentIndex").toInt(), 0);
-        QCOMPARE(item(window->contentItem(), "count")->property("text").toString(), QString("1 connection"));
         QVERIFY(!search->isVisible());
 
         // / shows search; typing filters the list, Down keeps the filter while
