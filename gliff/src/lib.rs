@@ -23,8 +23,8 @@ use tokio::sync::{mpsc, oneshot};
 use crate::clipboard::{Clipboard, CHUNK};
 #[cfg(feature = "embedded-ssh")]
 use crate::embedded_ssh::{
-    connect_embedded_ssh, generate_ed25519_keypair, EmbeddedSshTarget, GliffEmbeddedSshConfig,
-    HostKeyVerifier,
+    connect_embedded_ssh, generate_ed25519_keypair, validate_private_key, EmbeddedSshTarget,
+    GliffEmbeddedSshConfig, HostKeyVerifier,
 };
 use crate::proto::{
     version_mismatch, Axis, ChromaMode, ClientCaps, ClientMsg, Codec, FrameError, Framed,
@@ -991,6 +991,25 @@ pub extern "C" fn gliff_generate_ed25519_key(
     write_error(private_key_buf, private_key_buf_len, &private_pem);
     write_error(public_key_buf, public_key_buf_len, &public_line);
     0
+}
+
+#[cfg(feature = "embedded-ssh")]
+#[no_mangle]
+pub extern "C" fn gliff_validate_private_key(
+    private_key_pem: *const c_char,
+    passphrase: *const c_char,
+    err_buf: *mut c_char,
+    err_buf_len: i32,
+) -> i32 {
+    let pem = unsafe { read_c_str(private_key_pem) }.unwrap_or_default();
+    let pass = unsafe { read_c_str(passphrase) };
+    match validate_private_key(&pem, pass.as_deref()) {
+        Ok(()) => 0,
+        Err(msg) => {
+            write_error(err_buf, err_buf_len, &msg);
+            -1
+        }
+    }
 }
 
 #[no_mangle]

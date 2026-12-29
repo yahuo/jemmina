@@ -395,7 +395,8 @@ final class JemminaLogicTests: XCTestCase {
         // Public key line must be rejected
         XCTAssertThrowsError(try ConnectionStore.validatePrivateKeyPEM("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest user@host"))
 
-        // PEM public key must be rejected
+        // PEM public key (real SPKI and mislabeled PEM) must be rejected
+        XCTAssertThrowsError(try ConnectionStore.validatePrivateKeyPEM(P256.Signing.PrivateKey().publicKey.pemRepresentation))
         let pemPublic = """
         -----BEGIN PUBLIC KEY-----
         \(edPKCS8.base64EncodedString())
