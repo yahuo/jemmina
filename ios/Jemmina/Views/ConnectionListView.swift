@@ -168,11 +168,15 @@ private struct ConnectionCardView: View {
                     Image(uiImage: thumbnail)
                         .resizable()
                         .scaledToFill()
+                        // Clipping hides the overflow of a wide desktop but
+                        // leaves it tappable, on top of the next card.
+                        .allowsHitTesting(false)
                 } else {
                     placeholderSurface(for: connection.kind)
                 }
             }
             .clipped()
+            .contentShape(Rectangle())
             .overlay(alignment: .bottom) {
                 Rectangle()
                     .fill(Color.primary.opacity(0.06))
