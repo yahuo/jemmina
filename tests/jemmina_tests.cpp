@@ -4,6 +4,7 @@
 #include <QCborValue>
 #include <QDir>
 #include <QFile>
+#include <QHashFunctions>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -3183,6 +3184,9 @@ private slots:
     }
 
     void gridShowsLastSessionThumbnailAndNavigatesFourWays() {
+        // Roles reach a card in hash order, which QtTest fixes and the app does not.
+        QHashSeed::resetRandomGlobalSeed();
+        const auto seed = qScopeGuard([] { QHashSeed::setDeterministicGlobalSeed(); });
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
@@ -3258,6 +3262,28 @@ private slots:
         QTRY_VERIFY(QFileInfo::exists(thumbPath));
         QTRY_VERIFY(item(cardAt(0), "rowThumbnail")->isVisible());
         QVERIFY(!item(cardAt(0), "rowPlaceholder")->isVisible());
+
+        // Opening another connection writes the list again, and this card's
+        // thumbnail stays.
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::keyClick(window, Qt::Key_Right);
+        QTest::keyClick(window, Qt::Key_Return);
+        SessionController *other = backend.sessionFor(backend.connections()->idAt(1));
+        QVERIFY(other);
+        QTRY_VERIFY(other->session() && other->session()->state() == Session::Connected);
+        QVERIFY(QFileInfo::exists(thumbPath));
+        QTRY_VERIFY(cardAt(0) && item(cardAt(0), "rowThumbnail")->isVisible());
+        QTRY_VERIFY(item(cardAt(1), "rowThumbnail")->isVisible());
+        QPointer<QQuickWindow> otherWinGuard(windowFor(window, other));
+        QVERIFY(otherWinGuard);
+        otherWinGuard->close();
+        QTRY_VERIFY(!otherWinGuard);
+        QTRY_VERIFY(item(cardAt(0), "rowThumbnail")->isVisible());
+        QTRY_VERIFY(item(cardAt(1), "rowThumbnail")->isVisible());
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::keyClick(window, Qt::Key_Home);
 
         // A subsequent failed connection keeps the last good thumbnail intact.
         plan.error = "No route to host";
