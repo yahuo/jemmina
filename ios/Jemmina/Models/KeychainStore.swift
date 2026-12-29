@@ -95,5 +95,12 @@ enum KeychainStore {
         return "conn.\(connectionID.uuidString).credentials"
     }
 
+    static func savedCredentialAccount(for credentialID: UUID, revision: UUID? = nil) -> String {
+        if let revision {
+            return "cred.\(credentialID.uuidString).secret.\(revision.uuidString)"
+        }
+        return "cred.\(credentialID.uuidString).secret"
+    }
+
     static let defaultSSHKeyBundleAccount = "default.ssh_key_bundle"
 }

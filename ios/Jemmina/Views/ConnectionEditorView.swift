@@ -11,8 +11,9 @@ struct ConnectionEditorView: View {
     @State private var portText: String = ""
     @State private var username: String = ""
     @State private var password: String = ""
+    @State private var selectedCredentialID: UUID?
     @State private var serverBin: String = ""
-    @State private var useDefaultSSHKey: Bool = true
+    @State private var includeCustomPrivateKey: Bool = false
     @State private var customPrivateKey: String = ""
     @State private var passphrase: String = ""
     @State private var trustedFingerprint: String?
@@ -64,52 +65,90 @@ struct ConnectionEditorView: View {
                 }
 
                 Section("Credentials") {
-                    LabeledContent("Username") {
-                        TextField("Required", text: $username)
-                            .multilineTextAlignment(.trailing)
-                            .textContentType(.username)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                    if !availableCredentials.isEmpty {
+                        Picker("Credential", selection: $selectedCredentialID) {
+                            Text("Custom").tag(UUID?.none)
+                            ForEach(availableCredentials) { cred in
+                                Text(cred.title).tag(Optional(cred.id))
+                            }
+                        }
+                        .onChange(of: selectedCredentialID) { oldValue, newValue in
+                            if newValue == nil,
+                               let oldID = oldValue,
+                               let oldCred = store.credential(for: oldID),
+                               username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            {
+                                username = oldCred.username
+                            }
+                        }
                     }
 
-                    LabeledContent("Password") {
-                        HStack(spacing: 8) {
-                            Group {
-                                if showPassword {
-                                    TextField(passwordPlaceholder, text: $password)
-                                        .textInputAutocapitalization(.never)
-                                        .autocorrectionDisabled()
-                                } else {
-                                    SecureField(passwordPlaceholder, text: $password)
-                                }
-                            }
-                            .multilineTextAlignment(.trailing)
-                            .textContentType(.password)
+                    if let selectedCred = selectedCredential {
+                        LabeledContent("Username") {
+                            Text(selectedCred.username)
+                                .foregroundStyle(.secondary)
+                        }
+                        if selectedCredentialMissingMacPassword {
+                            Text("This credential has no password. Mac Screen Sharing requires a password.")
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        }
+                    } else {
+                        LabeledContent("Username") {
+                            TextField("Required", text: $username)
+                                .multilineTextAlignment(.trailing)
+                                .textContentType(.username)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
 
-                            Button {
-                                showPassword.toggle()
-                            } label: {
-                                Image(systemName: showPassword ? "eye.slash" : "eye")
-                                    .foregroundStyle(.secondary)
+                        LabeledContent("Password") {
+                            HStack(spacing: 8) {
+                                Group {
+                                    if showPassword {
+                                        TextField(passwordPlaceholder, text: $password)
+                                            .textInputAutocapitalization(.never)
+                                            .autocorrectionDisabled()
+                                    } else {
+                                        SecureField(passwordPlaceholder, text: $password)
+                                    }
+                                }
+                                .multilineTextAlignment(.trailing)
+                                .textContentType(.password)
+
+                                Button {
+                                    showPassword.toggle()
+                                } label: {
+                                    Image(systemName: showPassword ? "eye.slash" : "eye")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(showPassword ? "Hide Password" : "Show Password")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(showPassword ? "Hide Password" : "Show Password")
                         }
                     }
                 }
 
                 if kind == .omarchy {
                     Section("Omarchy (SSH)") {
-                        Toggle("Use App Default Ed25519 Key", isOn: $useDefaultSSHKey)
-                        if !useDefaultSSHKey {
-                            TextEditor(text: $customPrivateKey)
-                                .font(.system(.footnote, design: .monospaced))
-                                .frame(minHeight: 110)
-                                .autocorrectionDisabled()
-                                .textInputAutocapitalization(.never)
-                            LabeledContent("Passphrase") {
-                                SecureField("Optional", text: $passphrase)
-                                    .multilineTextAlignment(.trailing)
+                        if let selectedCred = selectedCredential {
+                            if store.hasSavedPrivateKey(for: selectedCred) {
+                                Text("Using SSH private key from \(selectedCred.title).")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Toggle("Include SSH Private Key", isOn: $includeCustomPrivateKey)
+                            if includeCustomPrivateKey {
+                                TextEditor(text: $customPrivateKey)
+                                    .font(.system(.footnote, design: .monospaced))
+                                    .frame(minHeight: 110)
+                                    .autocorrectionDisabled()
+                                    .textInputAutocapitalization(.never)
+                                LabeledContent("Passphrase") {
+                                    SecureField("Optional", text: $passphrase)
+                                        .multilineTextAlignment(.trailing)
+                                }
                             }
                         }
                         LabeledContent("Server") {
@@ -175,10 +214,31 @@ struct ConnectionEditorView: View {
         parsedPort == nil
     }
 
+    private var availableCredentials: [SavedCredential] {
+        switch kind {
+        case .mac:
+            return store.credentials.filter {
+                store.hasSavedPassword(for: $0) || $0.id == selectedCredentialID
+            }
+        case .omarchy:
+            return store.credentials
+        }
+    }
+
+    private var selectedCredential: SavedCredential? {
+        guard let id = selectedCredentialID else { return nil }
+        return store.credential(for: id)
+    }
+
+    private var selectedCredentialMissingMacPassword: Bool {
+        guard kind == .mac, let cred = selectedCredential else { return false }
+        return !store.hasSavedPassword(for: cred)
+    }
+
     private var canSave: Bool {
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let u = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !h.isEmpty && !u.isEmpty && parsedPort != nil
+        let hasValidUser = selectedCredential != nil || !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return !h.isEmpty && hasValidUser && parsedPort != nil && !selectedCredentialMissingMacPassword
     }
 
     private func loadInitial() {
@@ -189,16 +249,22 @@ struct ConnectionEditorView: View {
         kind = existing.kind
         host = existing.host
         portText = Connection.validPortRange.contains(existing.port) ? String(existing.port) : ""
-        username = existing.username
+        username = store.resolvedUsername(for: existing)
         serverBin = existing.serverBin
-        useDefaultSSHKey = existing.useDefaultSSHKey
         trustedFingerprint = existing.trustedHostKeyFingerprint
         trustedKeyType = existing.trustedHostKeyType
+        if let credID = existing.credentialID, store.credential(for: credID) != nil {
+            selectedCredentialID = credID
+            credentialsLoaded = true
+            return
+        }
+        selectedCredentialID = nil
         do {
             let creds = try store.loadStoredCredentials(for: existing)
             password = creds.password
             customPrivateKey = creds.privateKeyPEM
             passphrase = creds.passphrase
+            includeCustomPrivateKey = !creds.privateKeyPEM.isEmpty
             initialPassword = creds.password
             initialCustomPrivateKey = creds.privateKeyPEM
             initialPassphrase = creds.passphrase
@@ -211,7 +277,7 @@ struct ConnectionEditorView: View {
 
     private func saveAndDismiss() {
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedUser = selectedCredential?.username ?? username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let validPort = parsedPort else {
             saveError = "Port must be between 1 and 65535."
             return
@@ -221,48 +287,65 @@ struct ConnectionEditorView: View {
             kind: kind,
             host: trimmedHost,
             port: validPort,
-            username: trimmedUser
+            username: resolvedUser
         )
         conn.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         conn.kind = kind
         conn.host = trimmedHost
         conn.port = validPort
-        conn.username = trimmedUser
+        conn.username = resolvedUser
+        conn.credentialID = selectedCredential?.id
         conn.serverBin = serverBin.trimmingCharacters(in: .whitespacesAndNewlines)
-        conn.useDefaultSSHKey = useDefaultSSHKey
         conn.trustedHostKeyFingerprint = trustedFingerprint
         conn.trustedHostKeyType = trustedKeyType
 
         let passwordArg: String?
         let privateKeyArg: String?
         let passphraseArg: String?
-        if let existing {
+        if selectedCredential != nil {
+            // Clear any legacy per-connection inline secrets when switching to a saved credential.
+            if existing != nil, existing?.credentialID == nil {
+                passwordArg = ""
+                privateKeyArg = ""
+                passphraseArg = ""
+            } else {
+                passwordArg = nil
+                privateKeyArg = nil
+                passphraseArg = nil
+            }
+        } else if let existing {
             if credentialsLoaded {
                 passwordArg = password == initialPassword ? nil : password
-                if useDefaultSSHKey {
-                    privateKeyArg = existing.useDefaultSSHKey && initialCustomPrivateKey.isEmpty ? nil : ""
-                    passphraseArg = existing.useDefaultSSHKey && initialPassphrase.isEmpty ? nil : ""
-                } else {
+                if includeCustomPrivateKey {
                     privateKeyArg = customPrivateKey == initialCustomPrivateKey ? nil : customPrivateKey
                     passphraseArg = passphrase == initialPassphrase ? nil : passphrase
+                } else {
+                    privateKeyArg = initialCustomPrivateKey.isEmpty ? nil : ""
+                    passphraseArg = initialPassphrase.isEmpty ? nil : ""
                 }
             } else {
                 // Only write fields the user explicitly entered so unread Keychain
                 // credentials are never silently wiped.
                 passwordArg = password.isEmpty ? nil : password
-                if useDefaultSSHKey {
-                    privateKeyArg = existing.useDefaultSSHKey ? nil : ""
-                    passphraseArg = existing.useDefaultSSHKey ? nil : ""
-                } else {
+                if includeCustomPrivateKey {
                     privateKeyArg = customPrivateKey.isEmpty ? nil : customPrivateKey
                     passphraseArg = passphrase.isEmpty ? nil : passphrase
+                } else {
+                    privateKeyArg = nil
+                    passphraseArg = nil
                 }
             }
         } else {
             passwordArg = password
-            privateKeyArg = useDefaultSSHKey ? "" : customPrivateKey
-            passphraseArg = useDefaultSSHKey ? "" : passphrase
+            privateKeyArg = includeCustomPrivateKey ? customPrivateKey : ""
+            passphraseArg = includeCustomPrivateKey ? passphrase : ""
         }
+
+        let authChanged = selectedCredential != nil
+            || passwordArg != nil
+            || privateKeyArg != nil
+            || passphraseArg != nil
+        conn.useDefaultSSHKey = authChanged ? false : (existing?.useDefaultSSHKey ?? false)
 
         do {
             try store.save(

@@ -463,4 +463,123 @@ final class JemminaLogicTests: XCTestCase {
         _ = sm.tap(.ctrl) // off
         XCTAssertFalse(sm.isLocked(evdev: KeyMap.evdevLeftCtrl))
     }
+
+    // MARK: - Reusable Saved Credentials
+
+    func testSavedCredentialReuseUpdateCoWAndDetachOnDelete() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jemmina-creds-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ConnectionStore(directory: tempDir)
+
+        // Generate a real OpenSSH Ed25519 key pair via ConnectionStore helper
+        let generatedPair = try ConnectionStore.generateEd25519KeyPair(comment: "cred-test")
+        let realOpenSSH = generatedPair.privateKeyPEM
+        XCTAssertTrue(generatedPair.publicKeyLine.hasPrefix("ssh-ed25519 "))
+
+        // 1. Create reusable credential with generated public key line
+        let cred = SavedCredential(name: "Personal", username: "jinxin", sshPublicKey: generatedPair.publicKeyLine)
+        try store.saveCredential(cred, password: "pw1", privateKeyPEM: realOpenSSH, passphrase: "")
+        defer {
+            if let current = store.credential(for: cred.id) {
+                try? store.deleteCredential(current)
+            }
+        }
+        let savedCred = try XCTUnwrap(store.credential(for: cred.id))
+        let rev1 = try XCTUnwrap(savedCred.secretRevision)
+        XCTAssertTrue(store.hasSavedPrivateKey(for: savedCred))
+
+        // 2. Attach two connections (Mac & Omarchy) to the same saved credential
+        var macConn = Connection(name: "MACMAX", kind: .mac, host: "macmax.local", port: 5900, username: "jinxin", credentialID: savedCred.id)
+        var omarchyConn = Connection(name: "Omarchy", kind: .omarchy, host: "omarchy.local", port: 22, username: "jinxin", credentialID: savedCred.id)
+        try store.save(macConn, password: nil, privateKeyPEM: nil, passphrase: nil)
+        try store.save(omarchyConn, password: nil, privateKeyPEM: nil, passphrase: nil)
+        macConn = try XCTUnwrap(store.connection(for: macConn.id))
+        omarchyConn = try XCTUnwrap(store.connection(for: omarchyConn.id))
+
+        XCTAssertEqual(store.connectionsUsing(savedCred.id).count, 2)
+        XCTAssertEqual(store.resolvedUsername(for: macConn), "jinxin")
+        XCTAssertEqual(store.password(for: macConn), "pw1")
+        XCTAssertEqual(store.privateKeyPEM(for: omarchyConn), realOpenSSH)
+
+        // 3. Invalid private key update must fail without overwriting existing valid secrets,
+        // and clearing password while referenced by a Mac connection must be rejected.
+        XCTAssertThrowsError(
+            try store.saveCredential(savedCred, password: "pw-bad", privateKeyPEM: "ssh-ed25519 AAAA not-a-private-key", passphrase: "")
+        )
+        XCTAssertThrowsError(
+            try store.saveCredential(savedCred, password: "", privateKeyPEM: nil, passphrase: nil)
+        )
+        XCTAssertEqual(store.password(for: macConn), "pw1")
+        XCTAssertEqual(store.privateKeyPEM(for: omarchyConn), realOpenSSH)
+
+        // 4. Empty credential (neither password nor SSH key) must be rejected; clearing privateKeyPEM
+        // while keeping password clears stored passphrase and sshPublicKey.
+        let emptyCred = SavedCredential(name: "Empty", username: "dev")
+        XCTAssertThrowsError(try store.saveCredential(emptyCred, password: "", privateKeyPEM: "", passphrase: ""))
+
+        let keyAndPassCred = SavedCredential(name: "KeyAndPass", username: "dev", sshPublicKey: generatedPair.publicKeyLine)
+        try store.saveCredential(keyAndPassCred, password: "pw", privateKeyPEM: realOpenSSH, passphrase: "unused-pass")
+        defer {
+            if let current = store.credential(for: keyAndPassCred.id) {
+                try? store.deleteCredential(current)
+            }
+        }
+        let savedKeyAndPass = try XCTUnwrap(store.credential(for: keyAndPassCred.id))
+        XCTAssertTrue(store.hasSavedPassword(for: savedKeyAndPass))
+        XCTAssertTrue(store.hasSavedPrivateKey(for: savedKeyAndPass))
+        XCTAssertEqual(savedKeyAndPass.sshPublicKey, generatedPair.publicKeyLine)
+        // Clearing privateKeyPEM while keeping password clears passphrase and sshPublicKey
+        try store.saveCredential(savedKeyAndPass, password: nil, privateKeyPEM: "", passphrase: nil)
+        let clearedKeyAndPass = try XCTUnwrap(store.credential(for: keyAndPassCred.id))
+        let clearedSecrets = try store.loadSavedCredentialSecrets(for: clearedKeyAndPass)
+        XCTAssertEqual(clearedSecrets.password, "pw")
+        XCTAssertEqual(clearedSecrets.privateKeyPEM, "")
+        XCTAssertEqual(clearedSecrets.passphrase, "")
+        XCTAssertNil(clearedKeyAndPass.sshPublicKey)
+        // Legacy useDefaultSSHKey=true connection bound to password-only saved credential must not fall back to default key
+        let legacyBoundOmarchy = Connection(
+            name: "LegacyOmarchy",
+            kind: .omarchy,
+            host: "omarchy.local",
+            port: 22,
+            username: "dev",
+            credentialID: clearedKeyAndPass.id,
+            useDefaultSSHKey: true
+        )
+        XCTAssertEqual(store.privateKeyPEM(for: legacyBoundOmarchy), "")
+        XCTAssertEqual(store.passphrase(for: legacyBoundOmarchy), "")
+        // Clearing the last remaining auth factor (password) must fail
+        XCTAssertThrowsError(try store.saveCredential(clearedKeyAndPass, password: "", privateKeyPEM: nil, passphrase: nil))
+
+        // 5. Updating saved credential propagates to all referencing connections and rotates CoW Keychain slot
+        var editedCred = savedCred
+        editedCred.username = "jinxin-new"
+        try store.saveCredential(editedCred, password: "pw2", privateKeyPEM: nil, passphrase: nil)
+
+        let reloaded = ConnectionStore(directory: tempDir)
+        let reloadedCred = try XCTUnwrap(reloaded.credential(for: cred.id))
+        let reloadedMac = try XCTUnwrap(reloaded.connection(for: macConn.id))
+        let reloadedOmarchy = try XCTUnwrap(reloaded.connection(for: omarchyConn.id))
+        XCTAssertNotEqual(reloadedCred.secretRevision, rev1)
+        XCTAssertEqual(reloaded.resolvedUsername(for: reloadedMac), "jinxin-new")
+        XCTAssertEqual(reloaded.password(for: reloadedMac), "pw2")
+        XCTAssertEqual(reloaded.resolvedUsername(for: reloadedOmarchy), "jinxin-new")
+        XCTAssertEqual(reloaded.privateKeyPEM(for: reloadedOmarchy), realOpenSSH)
+        // Old revision Keychain slot must be cleaned up
+        let staleSecret = try KeychainStore.loadData(account: KeychainStore.savedCredentialAccount(for: cred.id, revision: rev1))
+        XCTAssertNil(staleSecret)
+
+        // 5. Deleting credential detaches references, preserves latest username, and deletes Keychain secret
+        let rev2 = try XCTUnwrap(reloadedCred.secretRevision)
+        try reloaded.deleteCredential(reloadedCred)
+        XCTAssertNil(reloaded.credential(for: cred.id))
+        let detachedMac = try XCTUnwrap(reloaded.connection(for: macConn.id))
+        XCTAssertNil(detachedMac.credentialID)
+        XCTAssertEqual(detachedMac.username, "jinxin-new")
+        XCTAssertEqual(reloaded.password(for: detachedMac), "")
+        let deletedSecret = try KeychainStore.loadData(account: KeychainStore.savedCredentialAccount(for: cred.id, revision: rev2))
+        XCTAssertNil(deletedSecret)
+    }
 }

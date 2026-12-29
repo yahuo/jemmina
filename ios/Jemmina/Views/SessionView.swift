@@ -39,10 +39,12 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
             return AppleHPSession(connection: fallback, password: "", videoPipeline: pipeline)
         }
         title = conn.title
+        var effectiveConn = conn
+        effectiveConn.username = store.resolvedUsername(for: conn)
         switch conn.kind {
         case .mac:
             let session = AppleHPSession(
-                connection: conn,
+                connection: effectiveConn,
                 password: store.password(for: conn),
                 videoPipeline: pipeline
             )
@@ -50,7 +52,7 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
             return session
         case .omarchy:
             return GliffSession(
-                connection: conn,
+                connection: effectiveConn,
                 privateKeyPEM: store.privateKeyPEM(for: conn),
                 passphrase: store.passphrase(for: conn),
                 password: store.password(for: conn),
