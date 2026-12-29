@@ -1703,6 +1703,63 @@ private slots:
         textOnly->closeSession();
     }
 
+    void copiedFilesAreNotSentAsClipboardText() {
+        QTemporaryDir dir;
+        MemorySecrets secrets;
+        QList<FakeSession *> made;
+        FakePlan plan;
+        plan.mac = true;
+        Backend backend(dir.path(), &secrets, [&](const QString &) { return made.emplaceBack(new FakeSession(plan)); });
+        const QString id = backend.saveConnection({{"protocol", "applehp"}, {"address", "mac.local"}});
+        QClipboard *clipboard = QGuiApplication::clipboard();
+
+        // Files copied before connecting stay local, even with a plain-text path alongside.
+        auto *initialFiles = new QMimeData;
+        initialFiles->setUrls({QUrl::fromLocalFile("/tmp/report.pdf")});
+        initialFiles->setData("x-special/gnome-copied-files", "copy\nfile:///tmp/report.pdf");
+        initialFiles->setText("/tmp/report.pdf");
+        clipboard->setMimeData(initialFiles);
+
+        SessionController *controller = backend.open(id);
+        QTRY_VERIFY(controller->session());
+        QTRY_COMPARE(controller->session()->state(), Session::Connected);
+        FakeSession *session = made.first();
+        session->setClipboardText("marker 1");
+        QTRY_VERIFY(session->seen().contains("clipboard marker 1"));
+        QVERIFY(!session->seen().contains("clipboard /tmp/report.pdf"));
+
+        // Plain text and non-file URLs still go across.
+        clipboard->setText("hello");
+        QTRY_VERIFY(session->seen().contains("clipboard hello"));
+        auto *webLink = new QMimeData;
+        webLink->setUrls({QUrl("https://example.com")});
+        webLink->setText("https://example.com");
+        clipboard->setMimeData(webLink);
+        QTRY_VERIFY(session->seen().contains("clipboard https://example.com"));
+
+        // Local file URLs or gnome-copied-files are skipped, and reset the shared
+        // clipboard state so the same text can be sent again afterwards.
+        auto *fileUrlOnly = new QMimeData;
+        fileUrlOnly->setUrls({QUrl::fromLocalFile("/tmp/photo.png")});
+        fileUrlOnly->setText("/tmp/photo.png");
+        clipboard->setMimeData(fileUrlOnly);
+
+        auto *gnomeFilesOnly = new QMimeData;
+        gnomeFilesOnly->setData("x-special/gnome-copied-files", "copy\nfile:///tmp/notes.txt");
+        gnomeFilesOnly->setText("/tmp/notes.txt");
+        clipboard->setMimeData(gnomeFilesOnly);
+
+        session->setClipboardText("marker 2");
+        QTRY_VERIFY(session->seen().contains("clipboard marker 2"));
+        QVERIFY(!session->seen().contains("clipboard /tmp/photo.png"));
+        QVERIFY(!session->seen().contains("clipboard /tmp/notes.txt"));
+
+        clipboard->setText("https://example.com");
+        QTRY_COMPARE(session->seen().filter("clipboard https://example.com").size(), 2);
+
+        controller->closeSession();
+    }
+
     void theRemotePointerShapeIsWorn() {
         QQuickWindow window;
         RemoteView view;
