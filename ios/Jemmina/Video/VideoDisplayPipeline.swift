@@ -1,8 +1,10 @@
 import AVFoundation
+import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
 import UIKit
+import VideoToolbox
 
 /// Thread-safe video decode & display pipeline backed by `AVSampleBufferDisplayLayer`
 /// and iOS 17's `sampleBufferRenderer`.
@@ -11,6 +13,13 @@ final class VideoDisplayPipeline {
         case hevc
         case h264
     }
+
+    enum SnapshotSource {
+        case pixelBuffer(CVPixelBuffer)
+        case compressedKeyframe(payload: Data, formatDescription: CMVideoFormatDescription)
+    }
+
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     let displayLayer: AVSampleBufferDisplayLayer
 
@@ -37,6 +46,9 @@ final class VideoDisplayPipeline {
     private var frameCounter: Int64 = 0
     private var bgraPool: CVPixelBufferPool?
     private var bgraPoolSize: (width: Int, height: Int) = (0, 0)
+    private var lastBGRAPixelBuffer: CVPixelBuffer?
+    private var lastSyncPayload: Data?
+    private var lastSyncFormatDescription: CMVideoFormatDescription?
 
     init(displayLayer: AVSampleBufferDisplayLayer = AVSampleBufferDisplayLayer()) {
         self.displayLayer = displayLayer
@@ -55,6 +67,9 @@ final class VideoDisplayPipeline {
         frameCounter = 0
         bgraPool = nil
         bgraPoolSize = (0, 0)
+        lastBGRAPixelBuffer = nil
+        lastSyncPayload = nil
+        lastSyncFormatDescription = nil
         lock.unlock()
         displayLayer.sampleBufferRenderer.flush()
     }
@@ -67,6 +82,14 @@ final class VideoDisplayPipeline {
         bgraPoolSize = (0, 0)
         lock.unlock()
         displayLayer.sampleBufferRenderer.flush()
+    }
+
+    func clearSnapshot() {
+        lock.lock()
+        lastBGRAPixelBuffer = nil
+        lastSyncPayload = nil
+        lastSyncFormatDescription = nil
+        lock.unlock()
     }
 
     /// Configures AppleHP HEVC/H.264 format from 4-byte length-prefixed parameter sets.
@@ -274,6 +297,9 @@ final class VideoDisplayPipeline {
             renderer.flush()
         }
         renderer.enqueue(sampleBuffer)
+        lastBGRAPixelBuffer = pixelBuffer
+        lastSyncPayload = nil
+        lastSyncFormatDescription = nil
     }
 
     private func acquireBGRAPixelBufferLocked(width: Int, height: Int) -> CVPixelBuffer? {
@@ -315,6 +341,109 @@ final class VideoDisplayPipeline {
         waitingForKeyframe = true
         maybeRequestKeyframeLocked()
         lock.unlock()
+    }
+
+    /// Returns a thread-safe reference to the latest decodable frame for
+    /// off-hot-path thumbnail generation without holding the pipeline lock
+    /// during decoding or scaling.
+    func snapshotSource() -> SnapshotSource? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let pixelBuffer = lastBGRAPixelBuffer {
+            return .pixelBuffer(pixelBuffer)
+        }
+        if let payload = lastSyncPayload, let desc = lastSyncFormatDescription {
+            return .compressedKeyframe(payload: payload, formatDescription: desc)
+        }
+        return nil
+    }
+
+    func renderThumbnail(maxDimension: CGFloat = ThumbnailStore.maxPixelDimension) -> UIImage? {
+        guard let source = snapshotSource() else { return nil }
+        return Self.renderThumbnail(from: source, maxDimension: maxDimension)
+    }
+
+    static func renderThumbnail(
+        from source: SnapshotSource,
+        maxDimension: CGFloat = ThumbnailStore.maxPixelDimension
+    ) -> UIImage? {
+        switch source {
+        case .pixelBuffer(let pixelBuffer):
+            return renderImage(from: pixelBuffer, maxDimension: maxDimension)
+        case .compressedKeyframe(let payload, let formatDescription):
+            guard let pixelBuffer = decodeKeyframe(payload: payload, formatDescription: formatDescription) else {
+                return nil
+            }
+            return renderImage(from: pixelBuffer, maxDimension: maxDimension)
+        }
+    }
+
+    private static func decodeKeyframe(
+        payload: Data,
+        formatDescription: CMVideoFormatDescription
+    ) -> CVPixelBuffer? {
+        guard let sampleBuffer = makeCompressedSampleBuffer(
+            payload: payload,
+            formatDescription: formatDescription,
+            isSync: true,
+            ptsValue: 1
+        ) else {
+            return nil
+        }
+
+        let destAttrs: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+        ]
+        var session: VTDecompressionSession?
+        let createStatus = VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            formatDescription: formatDescription,
+            decoderSpecification: nil,
+            imageBufferAttributes: destAttrs as CFDictionary,
+            outputCallback: nil,
+            decompressionSessionOut: &session
+        )
+        guard createStatus == noErr, let session else {
+            return nil
+        }
+        defer { VTDecompressionSessionInvalidate(session) }
+
+        var decodedBuffer: CVPixelBuffer?
+        var infoFlags = VTDecodeInfoFlags()
+        let decodeStatus = VTDecompressionSessionDecodeFrame(
+            session,
+            sampleBuffer: sampleBuffer,
+            flags: [],
+            infoFlagsOut: &infoFlags
+        ) { status, _, imageBuffer, _, _ in
+            if status == noErr, let imageBuffer {
+                decodedBuffer = imageBuffer
+            }
+        }
+        guard decodeStatus == noErr else {
+            return nil
+        }
+        _ = VTDecompressionSessionWaitForAsynchronousFrames(session)
+        return decodedBuffer
+    }
+
+    private static func renderImage(from pixelBuffer: CVPixelBuffer, maxDimension: CGFloat) -> UIImage? {
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        let extent = ciImage.extent
+        guard extent.width > 0, extent.height > 0, maxDimension > 0 else {
+            return nil
+        }
+        // BGRX framebuffers (such as FreeRDP GDI) may leave the fourth byte as 0;
+        // force alpha to 1 so thumbnails never render black.
+        let opaque = ciImage.settingAlphaOne(in: extent)
+        let scale = min(1.0, maxDimension / max(extent.width, extent.height))
+        let output = scale < 1.0
+            ? opaque.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            : opaque
+        guard let cgImage = ciContext.createCGImage(output, from: output.extent) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage, scale: 1.0, orientation: .up)
     }
 
     private func maybeRequestKeyframeLocked() {
@@ -365,12 +494,14 @@ final class VideoDisplayPipeline {
         return status == noErr ? formatDesc : nil
     }
 
-    private func enqueueAVCCPayloadLocked(
-        _ payload: Data,
+    private static func makeCompressedSampleBuffer(
+        payload: Data,
         formatDescription: CMVideoFormatDescription,
-        isSync: Bool
-    ) -> Bool {
+        isSync: Bool,
+        ptsValue: Int64
+    ) -> CMSampleBuffer? {
         let length = payload.count
+        guard length > 0 else { return nil }
         var blockBuffer: CMBlockBuffer?
         let createStatus = CMBlockBufferCreateWithMemoryBlock(
             allocator: kCFAllocatorDefault,
@@ -384,7 +515,7 @@ final class VideoDisplayPipeline {
             blockBufferOut: &blockBuffer
         )
         guard createStatus == kCMBlockBufferNoErr, let blockBuffer else {
-            return false
+            return nil
         }
 
         let replaceStatus: OSStatus = payload.withUnsafeBytes { raw in
@@ -397,13 +528,12 @@ final class VideoDisplayPipeline {
             )
         }
         guard replaceStatus == kCMBlockBufferNoErr else {
-            return false
+            return nil
         }
 
-        frameCounter += 1
         var timing = CMSampleTimingInfo(
             duration: .invalid,
-            presentationTimeStamp: CMTime(value: frameCounter, timescale: 60),
+            presentationTimeStamp: CMTime(value: ptsValue, timescale: 60),
             decodeTimeStamp: .invalid
         )
         var sampleSize = length
@@ -420,7 +550,7 @@ final class VideoDisplayPipeline {
             sampleBufferOut: &sampleBuffer
         )
         guard sampleStatus == noErr, let sampleBuffer else {
-            return false
+            return nil
         }
 
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) {
@@ -438,13 +568,36 @@ final class VideoDisplayPipeline {
                 )
             }
         }
+        return sampleBuffer
+    }
+
+    private func enqueueAVCCPayloadLocked(
+        _ payload: Data,
+        formatDescription: CMVideoFormatDescription,
+        isSync: Bool
+    ) -> Bool {
+        frameCounter += 1
+        guard let sampleBuffer = Self.makeCompressedSampleBuffer(
+            payload: payload,
+            formatDescription: formatDescription,
+            isSync: isSync,
+            ptsValue: frameCounter
+        ) else {
+            return false
+        }
 
         let renderer = displayLayer.sampleBufferRenderer
         if renderer.status == .failed {
             return false
         }
         renderer.enqueue(sampleBuffer)
-        return renderer.status != .failed
+        let ok = renderer.status != .failed
+        if ok && isSync {
+            lastSyncPayload = payload
+            lastSyncFormatDescription = formatDescription
+            lastBGRAPixelBuffer = nil
+        }
+        return ok
     }
 }
 
