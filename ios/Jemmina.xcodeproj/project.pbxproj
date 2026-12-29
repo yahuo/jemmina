@@ -1,0 +1,392 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		100000010000000000000001 /* GliffBridge.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 200000010000000000000001 /* GliffBridge.xcframework */; };
+		100000020000000000000001 /* AppleHPBridge.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 200000020000000000000001 /* AppleHPBridge.xcframework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		300000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 900000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 800000010000000000000001;
+			remoteInfo = Jemmina;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		200000010000000000000001 /* GliffBridge.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = GliffBridge.xcframework; path = Frameworks/GliffBridge.xcframework; sourceTree = "<group>"; };
+		200000020000000000000001 /* AppleHPBridge.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = AppleHPBridge.xcframework; path = Frameworks/AppleHPBridge.xcframework; sourceTree = "<group>"; };
+		200000030000000000000001 /* Jemmina.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Jemmina.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		200000040000000000000001 /* JemminaTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = JemminaTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		400000010000000000000001 /* Exceptions for "Jemmina" folder in "Jemmina" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 800000010000000000000001 /* Jemmina */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		500000010000000000000001 /* Jemmina */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				400000010000000000000001 /* Exceptions for "Jemmina" folder in "Jemmina" target */,
+			);
+			path = Jemmina;
+			sourceTree = "<group>";
+		};
+		500000020000000000000001 /* JemminaTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = JemminaTests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		600000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				100000010000000000000001 /* GliffBridge.xcframework in Frameworks */,
+				100000020000000000000001 /* AppleHPBridge.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		600000020000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		700000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				500000010000000000000001 /* Jemmina */,
+				500000020000000000000001 /* JemminaTests */,
+				700000020000000000000001 /* Frameworks */,
+				700000030000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		700000020000000000000001 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				200000010000000000000001 /* GliffBridge.xcframework */,
+				200000020000000000000001 /* AppleHPBridge.xcframework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		700000030000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				200000030000000000000001 /* Jemmina.app */,
+				200000040000000000000001 /* JemminaTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		800000010000000000000001 /* Jemmina */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A00000020000000000000001 /* Build configuration list for PBXNativeTarget "Jemmina" */;
+			buildPhases = (
+				610000010000000000000001 /* Sources */,
+				600000010000000000000001 /* Frameworks */,
+				620000010000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				500000010000000000000001 /* Jemmina */,
+			);
+			name = Jemmina;
+			productName = Jemmina;
+			productReference = 200000030000000000000001 /* Jemmina.app */;
+			productType = "com.apple.product-type.application";
+		};
+		800000020000000000000001 /* JemminaTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A00000030000000000000001 /* Build configuration list for PBXNativeTarget "JemminaTests" */;
+			buildPhases = (
+				610000020000000000000001 /* Sources */,
+				600000020000000000000001 /* Frameworks */,
+				620000020000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				810000010000000000000001 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				500000020000000000000001 /* JemminaTests */,
+			);
+			name = JemminaTests;
+			productName = JemminaTests;
+			productReference = 200000040000000000000001 /* JemminaTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		900000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					800000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					800000020000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = 800000010000000000000001;
+					};
+				};
+			};
+			buildConfigurationList = A00000010000000000000001 /* Build configuration list for PBXProject "Jemmina" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 700000010000000000000001;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 700000030000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				800000010000000000000001 /* Jemmina */,
+				800000020000000000000001 /* JemminaTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		620000010000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		620000020000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		610000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		610000020000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		810000010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 800000010000000000000001 /* Jemmina */;
+			targetProxy = 300000010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		B00000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B00000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				SDKROOT = iphoneos;
+				SWIFT_APPROACHABLE_CONCURRENCY = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		B00000030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Jemmina/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lresolv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.jemmina.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		B00000040000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Jemmina/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lresolv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.jemmina.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+		B00000050000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.jemmina.ios.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Jemmina.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Jemmina";
+			};
+			name = Debug;
+		};
+		B00000060000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.jemmina.ios.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Jemmina.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Jemmina";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A00000010000000000000001 /* Build configuration list for PBXProject "Jemmina" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B00000010000000000000001 /* Debug */,
+				B00000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A00000020000000000000001 /* Build configuration list for PBXNativeTarget "Jemmina" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B00000030000000000000001 /* Debug */,
+				B00000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A00000030000000000000001 /* Build configuration list for PBXNativeTarget "JemminaTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B00000050000000000000001 /* Debug */,
+				B00000060000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 900000010000000000000001 /* Project object */;
+}
