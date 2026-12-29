@@ -7,6 +7,8 @@
 #include <QImage>
 #include <QMimeData>
 #include <QPointer>
+#include <QUrl>
+#include <algorithm>
 
 #include "log.h"
 
@@ -15,6 +17,20 @@ namespace {
 // Copied text or an image larger than this, in bytes, stays on the machine it
 // was copied on.
 constexpr qsizetype largestSharedClipboard = 16 * 1024 * 1024;
+
+// Files copied in a file manager carry file:// URLs (or gnome-copied-files)
+// alongside plain-text paths; no session shares clipboard files, so they stay
+// local rather than landing on the remote desktop as plain text.
+bool hasCopiedFiles(const QMimeData *data) {
+    if (!data)
+        return false;
+    if (data->hasFormat("x-special/gnome-copied-files"))
+        return true;
+    if (!data->hasUrls())
+        return false;
+    const QList<QUrl> urls = data->urls();
+    return std::any_of(urls.cbegin(), urls.cend(), [](const QUrl &url) { return url.isLocalFile(); });
+}
 
 // The image on the clipboard as a PNG: its own bytes when it is one, else
 // encoded. Empty without an image, or when text was copied with it, which
@@ -166,8 +182,14 @@ void SessionController::localClipboardChanged() {
     if (!m_session || m_session->state() != Session::Connected)
         return;
     const QClipboard *clipboard = QGuiApplication::clipboard();
+    const QMimeData *data = clipboard->mimeData();
+    if (hasCopiedFiles(data)) {
+        m_sharedText.clear();
+        m_sharedImage.clear();
+        return;
+    }
     if (m_session->sharesImages()) {
-        const QByteArray png = copiedPng(clipboard->mimeData());
+        const QByteArray png = copiedPng(data);
         if (!png.isEmpty()) {
             const QByteArray digest = QCryptographicHash::hash(png, QCryptographicHash::Sha256);
             if (png.size() > largestSharedClipboard || digest == m_sharedImage)
