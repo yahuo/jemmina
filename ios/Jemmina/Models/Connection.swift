@@ -35,6 +35,8 @@ struct Connection: Identifiable, Codable, Equatable, Hashable {
     /// Pinned SSH server host key fingerprint ("SHA256:...") for Omarchy connections.
     var trustedHostKeyFingerprint: String?
     var trustedHostKeyType: String?
+    /// Copy-on-write Keychain slot revision so host and credential updates flip atomically.
+    var credentialRevision: UUID?
     var lastConnectedAt: Date?
 
     var title: String {

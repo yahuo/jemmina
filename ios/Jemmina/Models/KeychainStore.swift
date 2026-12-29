@@ -88,8 +88,11 @@ enum KeychainStore {
         }
     }
 
-    static func credentialsAccount(for connectionID: UUID) -> String {
-        "conn.\(connectionID.uuidString).credentials"
+    static func credentialsAccount(for connectionID: UUID, revision: UUID? = nil) -> String {
+        if let revision {
+            return "conn.\(connectionID.uuidString).credentials.\(revision.uuidString)"
+        }
+        return "conn.\(connectionID.uuidString).credentials"
     }
 
     static let defaultSSHKeyBundleAccount = "default.ssh_key_bundle"

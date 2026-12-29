@@ -1,5 +1,7 @@
+import CryptoKit
 import Foundation
 import GliffBridge
+import Security
 
 struct StoredConnectionCredentials {
     var password: String
@@ -73,62 +75,82 @@ final class ConnectionStore: ObservableObject {
         privateKeyPEM: String?,
         passphrase: String?
     ) throws {
-        let validatedPrivateKeyPEM: String?
-        if let privateKeyPEM {
-            let trimmed = privateKeyPEM.trimmingCharacters(in: .whitespacesAndNewlines)
-            validatedPrivateKeyPEM = trimmed.isEmpty ? "" : try Self.validatePrivateKeyPEM(trimmed)
-        } else {
-            validatedPrivateKeyPEM = nil
-        }
+        let existing = connections.first(where: { $0.id == connection.id })
+        let oldRevision = existing?.credentialRevision ?? connection.credentialRevision
+        let oldAccount = KeychainStore.credentialsAccount(for: connection.id, revision: oldRevision)
 
-        let account = KeychainStore.credentialsAccount(for: connection.id)
-        let shouldUpdateCredentials = password != nil || validatedPrivateKeyPEM != nil || passphrase != nil
+        let shouldUpdateCredentials = password != nil || privateKeyPEM != nil || passphrase != nil
         var updatedCreds: ConnectionCredentials?
         if shouldUpdateCredentials {
             var creds: ConnectionCredentials
-            if password != nil && validatedPrivateKeyPEM != nil && passphrase != nil {
+            if password != nil && privateKeyPEM != nil && passphrase != nil {
                 creds = ConnectionCredentials()
             } else {
-                creds = try KeychainStore.loadCodable(ConnectionCredentials.self, account: account) ?? ConnectionCredentials()
+                creds = try KeychainStore.loadCodable(ConnectionCredentials.self, account: oldAccount) ?? ConnectionCredentials()
             }
             if let password { creds.password = password }
-            if let validatedPrivateKeyPEM { creds.privateKeyPEM = validatedPrivateKeyPEM }
             if let passphrase { creds.passphrase = passphrase }
+            if let privateKeyPEM {
+                let trimmed = privateKeyPEM.trimmingCharacters(in: .whitespacesAndNewlines)
+                creds.privateKeyPEM = trimmed.isEmpty
+                    ? ""
+                    : try Self.validatePrivateKeyPEM(trimmed, passphrase: creds.passphrase)
+            }
             updatedCreds = creds
         }
 
-        let previousConnections = connections
-        var nextConnections = connections
-        if let idx = nextConnections.firstIndex(where: { $0.id == connection.id }) {
-            nextConnections[idx] = connection
+        var nextConnection = connection
+        let newRevision: UUID?
+        let newAccount: String?
+        if let creds = updatedCreds {
+            // Copy-on-write Keychain slot: write new credentials under a fresh revision
+            // BEFORE atomically replacing connections.json so neither a crash nor a
+            // write failure can pair an old credential with a new host (or vice versa).
+            let rev = UUID()
+            let account = KeychainStore.credentialsAccount(for: connection.id, revision: rev)
+            if !creds.isEmpty {
+                try KeychainStore.saveCodable(creds, account: account)
+            }
+            nextConnection.credentialRevision = rev
+            newRevision = rev
+            newAccount = account
         } else {
-            nextConnections.append(connection)
+            nextConnection.credentialRevision = oldRevision
+            newRevision = nil
+            newAccount = nil
         }
 
-        // Persist connection metadata first so disk write failures never leave
-        // newly saved credentials paired with an older host in connections.json.
-        try persist(nextConnections)
+        var nextConnections = connections
+        if let idx = nextConnections.firstIndex(where: { $0.id == nextConnection.id }) {
+            nextConnections[idx] = nextConnection
+        } else {
+            nextConnections.append(nextConnection)
+        }
 
-        if let creds = updatedCreds {
-            do {
-                if creds.isEmpty {
-                    try KeychainStore.delete(account: account)
-                } else {
-                    try KeychainStore.saveCodable(creds, account: account)
-                }
-            } catch {
-                try? persist(previousConnections)
-                throw error
+        do {
+            try persist(nextConnections)
+        } catch {
+            if let newAccount {
+                try? KeychainStore.delete(account: newAccount)
             }
+            throw error
         }
 
         connections = nextConnections
+        if newRevision != nil, oldAccount != newAccount {
+            try? KeychainStore.delete(account: oldAccount)
+        }
     }
 
     func delete(_ connection: Connection) {
         connections.removeAll { $0.id == connection.id }
-        try? KeychainStore.delete(account: KeychainStore.credentialsAccount(for: connection.id))
         persistBestEffort()
+        try? KeychainStore.delete(
+            account: KeychainStore.credentialsAccount(for: connection.id, revision: connection.credentialRevision)
+        )
+        if connection.credentialRevision != nil {
+            try? KeychainStore.delete(account: KeychainStore.credentialsAccount(for: connection.id, revision: nil))
+        }
     }
 
     func markConnected(_ connectionID: UUID) {
@@ -155,10 +177,10 @@ final class ConnectionStore: ObservableObject {
         connections.first { $0.id == id }
     }
 
-    private static func loadCredentials(for connectionID: UUID) -> ConnectionCredentials? {
+    private static func loadCredentials(for connection: Connection) -> ConnectionCredentials? {
         try? KeychainStore.loadCodable(
             ConnectionCredentials.self,
-            account: KeychainStore.credentialsAccount(for: connectionID)
+            account: KeychainStore.credentialsAccount(for: connection.id, revision: connection.credentialRevision)
         )
     }
 
@@ -169,10 +191,10 @@ final class ConnectionStore: ObservableObject {
         )
     }
 
-    func loadStoredCredentials(for connectionID: UUID) throws -> StoredConnectionCredentials {
+    func loadStoredCredentials(for connection: Connection) throws -> StoredConnectionCredentials {
         guard let creds = try KeychainStore.loadCodable(
             ConnectionCredentials.self,
-            account: KeychainStore.credentialsAccount(for: connectionID)
+            account: KeychainStore.credentialsAccount(for: connection.id, revision: connection.credentialRevision)
         ) else {
             return StoredConnectionCredentials(password: "", privateKeyPEM: "", passphrase: "")
         }
@@ -183,12 +205,12 @@ final class ConnectionStore: ObservableObject {
         )
     }
 
-    func password(for connectionID: UUID) -> String {
-        Self.loadCredentials(for: connectionID)?.password ?? ""
+    func password(for connection: Connection) -> String {
+        Self.loadCredentials(for: connection)?.password ?? ""
     }
 
     func privateKeyPEM(for connection: Connection) -> String {
-        if let custom = Self.loadCredentials(for: connection.id)?.privateKeyPEM,
+        if let custom = Self.loadCredentials(for: connection)?.privateKeyPEM,
            !custom.isEmpty {
             return custom
         }
@@ -198,12 +220,12 @@ final class ConnectionStore: ObservableObject {
         return ""
     }
 
-    func customPrivateKeyPEM(for connectionID: UUID) -> String {
-        Self.loadCredentials(for: connectionID)?.privateKeyPEM ?? ""
+    func customPrivateKeyPEM(for connection: Connection) -> String {
+        Self.loadCredentials(for: connection)?.privateKeyPEM ?? ""
     }
 
     func passphrase(for connection: Connection) -> String {
-        if let creds = Self.loadCredentials(for: connection.id),
+        if let creds = Self.loadCredentials(for: connection),
            !creds.privateKeyPEM.isEmpty {
             return creds.passphrase
         }
@@ -213,8 +235,8 @@ final class ConnectionStore: ObservableObject {
         return ""
     }
 
-    func customPassphrase(for connectionID: UUID) -> String {
-        Self.loadCredentials(for: connectionID)?.passphrase ?? ""
+    func customPassphrase(for connection: Connection) -> String {
+        Self.loadCredentials(for: connection)?.passphrase ?? ""
     }
 
     @discardableResult
@@ -249,7 +271,7 @@ final class ConnectionStore: ObservableObject {
         return pubLine
     }
 
-    static func validatePrivateKeyPEM(_ raw: String) throws -> String {
+    static func validatePrivateKeyPEM(_ raw: String, passphrase: String = "") throws -> String {
         let normalized = raw
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -283,7 +305,6 @@ final class ConnectionStore: ObservableObject {
             "ENCRYPTED PRIVATE KEY",
             "RSA PRIVATE KEY",
             "EC PRIVATE KEY",
-            "DSA PRIVATE KEY",
         ]
         guard supportedLabels.contains(label) else {
             throw invalid("Unsupported key format (\(label)). Paste an OpenSSH or PEM private key, not a public key.")
@@ -294,37 +315,350 @@ final class ConnectionStore: ObservableObject {
             throw invalid("Incomplete private key: missing \(expectedFooter).")
         }
 
+        var pemHeaders: [String: String] = [:]
         var base64Body = ""
         var sawBody = false
         for line in lines.dropFirst().dropLast() {
-            if !sawBody && line.contains(":") {
-                // Legacy PEM headers such as Proc-Type / DEK-Info.
+            if !sawBody, let colon = line.firstIndex(of: ":") {
+                let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                pemHeaders[key] = value
                 continue
             }
             sawBody = true
             base64Body.append(line)
         }
 
-        guard let decoded = Data(base64Encoded: base64Body), decoded.count >= 32 else {
-            throw invalid("Private key body is corrupted or truncated.")
+        guard !base64Body.isEmpty, let decoded = Data(base64Encoded: base64Body) else {
+            throw invalid("Private key body is not valid Base64.")
         }
 
-        if label == "OPENSSH PRIVATE KEY" {
-            let magic = Data("openssh-key-v1\0".utf8)
-            guard decoded.starts(with: magic) else {
-                throw invalid("Invalid OpenSSH private key payload.")
-            }
-        } else if label == "PRIVATE KEY" || label == "ENCRYPTED PRIVATE KEY" {
-            guard decoded.first == 0x30 else {
-                throw invalid("Invalid PKCS#8 private key payload.")
-            }
+        switch label {
+        case "OPENSSH PRIVATE KEY":
+            try validateOpenSSHPrivateKey(decoded, passphrase: passphrase)
+        case "PRIVATE KEY":
+            try validatePKCS8PrivateKey(pem: normalized, der: decoded)
+        case "ENCRYPTED PRIVATE KEY":
+            try validateEncryptedPKCS8PrivateKey(der: decoded, passphrase: passphrase)
+        case "RSA PRIVATE KEY":
+            try validateLegacyPEMPrivateKey(
+                der: decoded,
+                keyType: kSecAttrKeyTypeRSA,
+                pemHeaders: pemHeaders,
+                passphrase: passphrase
+            )
+        case "EC PRIVATE KEY":
+            try validateLegacyPEMPrivateKey(
+                der: decoded,
+                keyType: kSecAttrKeyTypeECSECPrimeRandom,
+                pemHeaders: pemHeaders,
+                passphrase: passphrase
+            )
+        default:
+            throw invalid("Unsupported key format.")
         }
 
         return normalized + "\n"
     }
 
+    private static func keyError(_ message: String) -> NSError {
+        NSError(domain: "Jemmina.SSHKey", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    private static func validateOpenSSHPrivateKey(_ data: Data, passphrase: String) throws {
+        let magic = Data("openssh-key-v1\0".utf8)
+        guard data.starts(with: magic) else {
+            throw keyError("Invalid OpenSSH private key header.")
+        }
+        var reader = SSHWireReader(data: data, offset: magic.count)
+        let cipherName = try reader.readString()
+        let kdfName = try reader.readString()
+        let kdfOptions = try reader.readBytes()
+        let numKeys = try reader.readUInt32()
+        guard numKeys == 1 else {
+            throw keyError("OpenSSH private key must contain exactly one key.")
+        }
+        let publicKeyBlob = try reader.readBytes()
+        let privateBlock = try reader.readBytes()
+        guard reader.isAtEnd else {
+            throw keyError("OpenSSH private key contains unexpected trailing bytes.")
+        }
+
+        let pubInfo = try parseAndValidateSSHPublicKeyBlob(publicKeyBlob)
+
+        if cipherName == "none" {
+            guard kdfName == "none", kdfOptions.isEmpty else {
+                throw keyError("Invalid unencrypted OpenSSH key KDF parameters.")
+            }
+            var priv = SSHWireReader(data: privateBlock)
+            let check1 = try priv.readUInt32()
+            let check2 = try priv.readUInt32()
+            guard check1 == check2 else {
+                throw keyError("OpenSSH private key checksum mismatch.")
+            }
+            let privType = try priv.readString()
+            guard privType == pubInfo.keyType else {
+                throw keyError("OpenSSH private key type does not match public key.")
+            }
+            switch privType {
+            case "ssh-ed25519":
+                let pub = try priv.readBytes()
+                let privBytes = try priv.readBytes()
+                guard pub == pubInfo.keyMaterial, privBytes.count == 64 else {
+                    throw keyError("Invalid OpenSSH Ed25519 private key material.")
+                }
+                let seed = Data(privBytes.prefix(32))
+                let embeddedPub = Data(privBytes.suffix(32))
+                guard embeddedPub == pub else {
+                    throw keyError("OpenSSH Ed25519 public/private key mismatch.")
+                }
+                let derived = try Curve25519.Signing.PrivateKey(rawRepresentation: seed).publicKey.rawRepresentation
+                guard derived == pub else {
+                    throw keyError("OpenSSH Ed25519 private key failed cryptographic verification.")
+                }
+            case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
+                let curve = try priv.readString()
+                let pubPoint = try priv.readBytes()
+                let scalarMPInt = try priv.readBytes()
+                guard pubPoint == pubInfo.keyMaterial else {
+                    throw keyError("OpenSSH ECDSA public/private key mismatch.")
+                }
+                try validateECDSAPrivateScalar(curve: curve, scalarMPInt: scalarMPInt, expectedX963Public: pubPoint)
+            case "ssh-rsa":
+                let n = try priv.readBytes()
+                let e = try priv.readBytes()
+                let d = try priv.readBytes()
+                let iqmp = try priv.readBytes()
+                let p = try priv.readBytes()
+                let q = try priv.readBytes()
+                guard !n.isEmpty, !e.isEmpty, !d.isEmpty, !iqmp.isEmpty, !p.isEmpty, !q.isEmpty,
+                      n == pubInfo.rsaN, e == pubInfo.rsaE
+                else {
+                    throw keyError("Invalid OpenSSH RSA private key material.")
+                }
+            default:
+                throw keyError("Unsupported OpenSSH key type (\(privType)).")
+            }
+            _ = try priv.readBytes() // comment
+            let pad = priv.remainingBytes()
+            guard pad.count < 8 else {
+                throw keyError("Invalid OpenSSH private key padding.")
+            }
+            for (idx, byte) in pad.enumerated() where byte != UInt8(idx + 1) {
+                throw keyError("Corrupted OpenSSH private key padding.")
+            }
+        } else {
+            let blockSize: Int
+            switch cipherName {
+            case "aes128-ctr", "aes192-ctr", "aes256-ctr",
+                 "aes128-cbc", "aes192-cbc", "aes256-cbc",
+                 "aes128-gcm@openssh.com", "aes256-gcm@openssh.com":
+                blockSize = 16
+            case "chacha20-poly1305@openssh.com":
+                blockSize = 8
+            default:
+                throw keyError("Unsupported OpenSSH cipher (\(cipherName)).")
+            }
+            guard kdfName == "bcrypt" else {
+                throw keyError("Unsupported OpenSSH KDF (\(kdfName)).")
+            }
+            var kdfReader = SSHWireReader(data: kdfOptions)
+            let salt = try kdfReader.readBytes()
+            let rounds = try kdfReader.readUInt32()
+            guard !salt.isEmpty, rounds > 0, kdfReader.isAtEnd else {
+                throw keyError("Invalid OpenSSH bcrypt KDF options.")
+            }
+            guard !privateBlock.isEmpty, privateBlock.count % blockSize == 0 else {
+                throw keyError("Encrypted OpenSSH private key block is truncated or malformed.")
+            }
+            guard !passphrase.isEmpty else {
+                throw keyError("This OpenSSH private key is encrypted; enter its passphrase.")
+            }
+        }
+    }
+
+    private struct SSHPublicKeyInfo {
+        var keyType: String
+        var keyMaterial: Data
+        var rsaN: Data?
+        var rsaE: Data?
+    }
+
+    private static func parseAndValidateSSHPublicKeyBlob(_ blob: Data) throws -> SSHPublicKeyInfo {
+        var r = SSHWireReader(data: blob)
+        let keyType = try r.readString()
+        switch keyType {
+        case "ssh-ed25519":
+            let pub = try r.readBytes()
+            guard r.isAtEnd, pub.count == 32 else {
+                throw keyError("Invalid OpenSSH Ed25519 public key.")
+            }
+            _ = try Curve25519.Signing.PublicKey(rawRepresentation: pub)
+            return SSHPublicKeyInfo(keyType: keyType, keyMaterial: pub)
+        case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
+            let curve = try r.readString()
+            let point = try r.readBytes()
+            guard r.isAtEnd else {
+                throw keyError("Invalid OpenSSH ECDSA public key.")
+            }
+            switch (keyType, curve) {
+            case ("ecdsa-sha2-nistp256", "nistp256"):
+                _ = try P256.Signing.PublicKey(x963Representation: point)
+            case ("ecdsa-sha2-nistp384", "nistp384"):
+                _ = try P384.Signing.PublicKey(x963Representation: point)
+            case ("ecdsa-sha2-nistp521", "nistp521"):
+                _ = try P521.Signing.PublicKey(x963Representation: point)
+            default:
+                throw keyError("Mismatched OpenSSH ECDSA curve (\(curve)).")
+            }
+            return SSHPublicKeyInfo(keyType: keyType, keyMaterial: point)
+        case "ssh-rsa":
+            let e = try r.readBytes()
+            let n = try r.readBytes()
+            guard r.isAtEnd, !e.isEmpty, n.count >= 64 else {
+                throw keyError("Invalid OpenSSH RSA public key.")
+            }
+            return SSHPublicKeyInfo(keyType: keyType, keyMaterial: blob, rsaN: n, rsaE: e)
+        default:
+            throw keyError("Unsupported OpenSSH key type (\(keyType)).")
+        }
+    }
+
+    private static func validateECDSAPrivateScalar(
+        curve: String,
+        scalarMPInt: Data,
+        expectedX963Public: Data
+    ) throws {
+        let targetLen: Int
+        switch curve {
+        case "nistp256": targetLen = 32
+        case "nistp384": targetLen = 48
+        case "nistp521": targetLen = 66
+        default:
+            throw keyError("Unsupported ECDSA curve (\(curve)).")
+        }
+        var stripped = scalarMPInt
+        while stripped.count > targetLen, stripped.first == 0 {
+            stripped.removeFirst()
+        }
+        guard !stripped.isEmpty, stripped.count <= targetLen else {
+            throw keyError("Invalid OpenSSH ECDSA private key scalar.")
+        }
+        let padded = Data(repeating: 0, count: targetLen - stripped.count) + stripped
+        let derived: Data
+        switch curve {
+        case "nistp256":
+            derived = try P256.Signing.PrivateKey(rawRepresentation: padded).publicKey.x963Representation
+        case "nistp384":
+            derived = try P384.Signing.PrivateKey(rawRepresentation: padded).publicKey.x963Representation
+        case "nistp521":
+            derived = try P521.Signing.PrivateKey(rawRepresentation: padded).publicKey.x963Representation
+        default:
+            throw keyError("Unsupported ECDSA curve (\(curve)).")
+        }
+        guard derived == expectedX963Public else {
+            throw keyError("OpenSSH ECDSA private key failed cryptographic verification.")
+        }
+    }
+
+    private static func validatePKCS8PrivateKey(pem: String, der: Data) throws {
+        // 1. EC (P-256 / P-384 / P-521) via CryptoKit
+        if (try? P256.Signing.PrivateKey(pemRepresentation: pem)) != nil
+            || (try? P384.Signing.PrivateKey(pemRepresentation: pem)) != nil
+            || (try? P521.Signing.PrivateKey(pemRepresentation: pem)) != nil
+        {
+            return
+        }
+
+        // 2. Ed25519 RFC 8410 PrivateKeyInfo (exact 48-byte DER structure)
+        let ed25519Prefix = Data([
+            0x30, 0x2E, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
+            0x03, 0x2B, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+        ])
+        if der.count == 48 && der.starts(with: ed25519Prefix) {
+            let seed = Data(der.suffix(32))
+            _ = try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
+            return
+        }
+
+        // 3. RSA PKCS#8: unwrap PrivateKeyInfo -> PKCS#1 RSAPrivateKey and validate via SecKey
+        if let pkcs1 = unwrapPKCS8RSAPrivateKey(der),
+           createSecPrivateKey(der: pkcs1, keyType: kSecAttrKeyTypeRSA)
+        {
+            return
+        }
+
+        throw keyError("Invalid or unsupported PKCS#8 private key.")
+    }
+
+    private static func validateEncryptedPKCS8PrivateKey(der: Data, passphrase: String) throws {
+        guard !passphrase.isEmpty else {
+            throw keyError("This PKCS#8 private key is encrypted; enter its passphrase.")
+        }
+        // EncryptedPrivateKeyInfo ::= SEQUENCE { encryptionAlgorithm SEQUENCE { OID, ... }, encryptedData OCTET STRING }
+        var outer = ASN1DERReader(data: der)
+        let seq = try outer.readElement(expectedTag: 0x30)
+        guard outer.isAtEnd else {
+            throw keyError("Encrypted PKCS#8 key contains unexpected trailing bytes.")
+        }
+        var inner = ASN1DERReader(data: seq)
+        let algSeq = try inner.readElement(expectedTag: 0x30)
+        var algReader = ASN1DERReader(data: algSeq)
+        let oid = try algReader.readElement(expectedTag: 0x06)
+        let encryptedData = try inner.readElement(expectedTag: 0x04)
+        guard !oid.isEmpty, encryptedData.count >= 16, inner.isAtEnd else {
+            throw keyError("Invalid encrypted PKCS#8 private key structure.")
+        }
+    }
+
+    private static func validateLegacyPEMPrivateKey(
+        der: Data,
+        keyType: CFString,
+        pemHeaders: [String: String],
+        passphrase: String
+    ) throws {
+        if let procType = pemHeaders["proc-type"], procType.uppercased().contains("ENCRYPTED") {
+            guard let dekInfo = pemHeaders["dek-info"], !dekInfo.isEmpty, der.count >= 16 else {
+                throw keyError("Invalid encrypted PEM private key headers or payload.")
+            }
+            guard !passphrase.isEmpty else {
+                throw keyError("This PEM private key is encrypted; enter its passphrase.")
+            }
+            return
+        }
+        guard createSecPrivateKey(der: der, keyType: keyType) else {
+            throw keyError("Invalid PEM private key payload.")
+        }
+    }
+
+    private static func createSecPrivateKey(der: Data, keyType: CFString) -> Bool {
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: keyType,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+        ]
+        var cfError: Unmanaged<CFError>?
+        return SecKeyCreateWithData(der as CFData, attrs as CFDictionary, &cfError) != nil
+    }
+
+    private static func unwrapPKCS8RSAPrivateKey(_ der: Data) -> Data? {
+        var outer = ASN1DERReader(data: der)
+        guard let seq = try? outer.readElement(expectedTag: 0x30), outer.isAtEnd else { return nil }
+        var inner = ASN1DERReader(data: seq)
+        guard let version = try? inner.readElement(expectedTag: 0x02), version == Data([0x00]),
+              let algSeq = try? inner.readElement(expectedTag: 0x30)
+        else { return nil }
+        var alg = ASN1DERReader(data: algSeq)
+        // rsaEncryption OID 1.2.840.113549.1.1.1
+        let rsaOID = Data([0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01])
+        guard let oid = try? alg.readElement(expectedTag: 0x06), oid == rsaOID,
+              let pkcs1 = try? inner.readElement(expectedTag: 0x04),
+              inner.isAtEnd
+        else { return nil }
+        return pkcs1
+    }
+
     func importDefaultPrivateKey(privatePEM: String, passphrase: String, publicKeyLine: String?) throws {
-        let validatedPEM = try Self.validatePrivateKeyPEM(privatePEM)
+        let validatedPEM = try Self.validatePrivateKeyPEM(privatePEM, passphrase: passphrase)
         let normalizedPub = publicKeyLine.flatMap { $0.isEmpty ? nil : $0 }
         let bundle = SSHKeyBundle(privateKeyPEM: validatedPEM, publicKeyLine: normalizedPub, passphrase: passphrase)
         try KeychainStore.saveCodable(bundle, account: KeychainStore.defaultSSHKeyBundleAccount)
@@ -333,5 +667,106 @@ final class ConnectionStore: ObservableObject {
 
     var hasDefaultPrivateKey: Bool {
         !(Self.loadDefaultSSHKeyBundle()?.privateKeyPEM ?? "").isEmpty
+    }
+}
+
+private struct SSHWireReader {
+    let bytes: [UInt8]
+    var offset: Int
+
+    init(data: Data, offset: Int = 0) {
+        self.bytes = Array(data)
+        self.offset = offset
+    }
+
+    var isAtEnd: Bool { offset == bytes.count }
+
+    func remainingBytes() -> [UInt8] {
+        Array(bytes[offset...])
+    }
+
+    mutating func readUInt32() throws -> UInt32 {
+        guard offset + 4 <= bytes.count else {
+            throw NSError(
+                domain: "Jemmina.SSHKey",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Truncated OpenSSH key data."]
+            )
+        }
+        let v = (UInt32(bytes[offset]) << 24)
+            | (UInt32(bytes[offset + 1]) << 16)
+            | (UInt32(bytes[offset + 2]) << 8)
+            | UInt32(bytes[offset + 3])
+        offset += 4
+        return v
+    }
+
+    mutating func readBytes() throws -> Data {
+        let len = Int(try readUInt32())
+        guard len >= 0, offset + len <= bytes.count else {
+            throw NSError(
+                domain: "Jemmina.SSHKey",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Truncated OpenSSH key field."]
+            )
+        }
+        let slice = Data(bytes[offset..<(offset + len)])
+        offset += len
+        return slice
+    }
+
+    mutating func readString() throws -> String {
+        let data = try readBytes()
+        guard let str = String(data: data, encoding: .utf8) else {
+            throw NSError(
+                domain: "Jemmina.SSHKey",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Invalid UTF-8 string in OpenSSH key."]
+            )
+        }
+        return str
+    }
+}
+
+private struct ASN1DERReader {
+    let bytes: [UInt8]
+    var offset: Int = 0
+
+    init(data: Data) {
+        self.bytes = Array(data)
+    }
+
+    var isAtEnd: Bool { offset == bytes.count }
+
+    mutating func readElement(expectedTag: UInt8) throws -> Data {
+        func fail() -> NSError {
+            NSError(
+                domain: "Jemmina.SSHKey",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Invalid DER key structure."]
+            )
+        }
+        guard offset < bytes.count, bytes[offset] == expectedTag else { throw fail() }
+        offset += 1
+        guard offset < bytes.count else { throw fail() }
+        let lenByte = bytes[offset]
+        offset += 1
+        let length: Int
+        if (lenByte & 0x80) == 0 {
+            length = Int(lenByte)
+        } else {
+            let count = Int(lenByte & 0x7F)
+            guard count >= 1, count <= 4, offset + count <= bytes.count else { throw fail() }
+            var acc = 0
+            for _ in 0..<count {
+                acc = (acc << 8) | Int(bytes[offset])
+                offset += 1
+            }
+            length = acc
+        }
+        guard offset + length <= bytes.count else { throw fail() }
+        let content = Data(bytes[offset..<(offset + length)])
+        offset += length
+        return content
     }
 }

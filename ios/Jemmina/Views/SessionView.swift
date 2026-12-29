@@ -43,7 +43,7 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
         case .mac:
             let session = AppleHPSession(
                 connection: conn,
-                password: store.password(for: conn.id),
+                password: store.password(for: conn),
                 videoPipeline: pipeline
             )
             session.isAudioMuted = isAudioMuted
@@ -53,7 +53,7 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
                 connection: conn,
                 privateKeyPEM: store.privateKeyPEM(for: conn),
                 passphrase: store.passphrase(for: conn),
-                password: store.password(for: conn.id),
+                password: store.password(for: conn),
                 videoPipeline: pipeline
             )
         }
