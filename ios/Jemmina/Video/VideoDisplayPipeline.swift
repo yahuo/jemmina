@@ -352,6 +352,11 @@ final class VideoDisplayPipeline {
         if let pixelBuffer = lastBGRAPixelBuffer {
             return .pixelBuffer(pixelBuffer)
         }
+        // The last keyframe can be much older than the picture on screen.
+        if #available(iOS 17.4, *), lastSyncPayload != nil,
+           let displayed = displayLayer.sampleBufferRenderer.displayedPixelBuffer() {
+            return .pixelBuffer(displayed)
+        }
         if let payload = lastSyncPayload, let desc = lastSyncFormatDescription {
             return .compressedKeyframe(payload: payload, formatDescription: desc)
         }

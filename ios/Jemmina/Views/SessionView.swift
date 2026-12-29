@@ -17,7 +17,9 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
     var onToggleToolbar: (() -> Void)?
     private var noticeTask: Task<Void, Never>?
     private var initialThumbnailTask: Task<Void, Never>?
-    private var hasConnectedInCurrentSession = false
+    /// The remote had time to draw its desktop. Before that, closing keeps the
+    /// thumbnail of the previous session.
+    private var hasSettledPicture = false
     private var targetFingerprint: (kind: ConnectionKind, host: String, port: Int)?
 
     let store: ConnectionStore
@@ -89,7 +91,7 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
     func reconnect() {
         initialThumbnailTask?.cancel()
         captureThumbnailAsync(clearAfterCapture: true)
-        hasConnectedInCurrentSession = false
+        hasSettledPicture = false
         session.disconnect()
         session = makeSession()
         session.delegate = self
@@ -115,7 +117,7 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
         shouldAutoReconnectOnForeground = false
         initialThumbnailTask?.cancel()
         captureThumbnailAsync(clearAfterCapture: true)
-        hasConnectedInCurrentSession = false
+        hasSettledPicture = false
         canvasView?.releaseAllInputs()
         session.disconnect()
     }
@@ -129,7 +131,7 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
                 case .connected, .connecting:
                     initialThumbnailTask?.cancel()
                     captureThumbnailAsync(clearAfterCapture: true)
-                    hasConnectedInCurrentSession = false
+                    hasSettledPicture = false
                     shouldAutoReconnectOnForeground = true
                     session.disconnect()
                 default:
@@ -282,13 +284,12 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
         guard session === self.session else { return }
         self.state = state
         if case .connected = state {
-            hasConnectedInCurrentSession = true
             store.markConnected(connectionID)
             scheduleInitialThumbnailCapture()
         } else if case .disconnected = state {
             initialThumbnailTask?.cancel()
             captureThumbnailAsync(clearAfterCapture: true)
-            hasConnectedInCurrentSession = false
+            hasSettledPicture = false
             canvasView?.releaseAllInputs()
         }
     }
@@ -297,14 +298,15 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
         initialThumbnailTask?.cancel()
         initialThumbnailTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2.0))
-            guard !Task.isCancelled, let self, self.hasConnectedInCurrentSession else { return }
+            guard !Task.isCancelled, let self else { return }
+            self.hasSettledPicture = true
             self.captureThumbnailAsync(clearAfterCapture: false)
         }
     }
 
     private func captureThumbnailAsync(clearAfterCapture: Bool) {
         let pipeline = session.videoPipeline
-        let source = hasConnectedInCurrentSession ? pipeline.snapshotSource() : nil
+        let source = hasSettledPicture ? pipeline.snapshotSource() : nil
         if clearAfterCapture {
             pipeline.clearSnapshot()
         }
