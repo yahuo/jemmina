@@ -4,7 +4,7 @@ struct ConnectionListView: View {
     @ObservedObject var store: ConnectionStore
     @State private var editingConnection: Connection?
     @State private var creatingNew = false
-    @State private var showingSSHKeySheet = false
+    @State private var showingCredentialsSheet = false
     @State private var activeConnection: Connection?
 
     var body: some View {
@@ -109,9 +109,9 @@ struct ConnectionListView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
-                        showingSSHKeySheet = true
+                        showingCredentialsSheet = true
                     } label: {
-                        Label("SSH Key", systemImage: "key")
+                        Label("Credentials", systemImage: "key")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -128,8 +128,8 @@ struct ConnectionListView: View {
             .sheet(item: $editingConnection) { conn in
                 ConnectionEditorView(store: store, existing: conn)
             }
-            .sheet(isPresented: $showingSSHKeySheet) {
-                SSHKeySheetView(store: store)
+            .sheet(isPresented: $showingCredentialsSheet) {
+                CredentialsSheetView(store: store)
             }
             .fullScreenCover(item: $activeConnection) { conn in
                 SessionView(store: store, connectionID: conn.id) {

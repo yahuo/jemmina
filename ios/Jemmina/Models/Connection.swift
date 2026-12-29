@@ -21,6 +21,21 @@ enum ConnectionKind: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct SavedCredential: Identifiable, Codable, Equatable, Hashable {
+    var id: UUID = UUID()
+    var name: String
+    var username: String
+    /// OpenSSH public key line when the private key was generated in-app.
+    var sshPublicKey: String?
+    /// Copy-on-write Keychain slot revision so username and secret updates flip atomically.
+    var secretRevision: UUID?
+
+    var title: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? username : trimmed
+    }
+}
+
 struct Connection: Identifiable, Codable, Equatable, Hashable {
     var id: UUID = UUID()
     var name: String
@@ -28,10 +43,12 @@ struct Connection: Identifiable, Codable, Equatable, Hashable {
     var host: String
     var port: Int
     var username: String
+    /// Optional reference to a reusable SavedCredential in ConnectionStore.credentials.
+    var credentialID: UUID?
     /// Only used by Omarchy (gliff); empty means remote default `"gliff-server"`.
     var serverBin: String = ""
-    /// If true, Omarchy uses the app-wide generated Ed25519 SSH key when no per-connection key is set.
-    var useDefaultSSHKey: Bool = true
+    /// Legacy fallback flag preserved for decoding older saved connections.
+    var useDefaultSSHKey: Bool = false
     /// Pinned SSH server host key fingerprint ("SHA256:...") for Omarchy connections.
     var trustedHostKeyFingerprint: String?
     var trustedHostKeyType: String?
