@@ -101,6 +101,9 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         case pinching
     }
     private var twoFingerMode: TwoFingerMode = .undecided
+    /// The two fingers of this touch sequence already scrolled or pinched, so lifting them is not a tap.
+    /// The two-finger tap recognizer still fires after a short scroll or pinch.
+    private var twoFingerMoved = false
     private var twoFingerStartCenter: CGPoint = .zero
     private var twoFingerLastCenter: CGPoint = .zero
     private var twoFingerStartDistance: CGFloat = 1
@@ -399,7 +402,7 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     @objc private func handleTwoFingerTap(_ gr: UITapGestureRecognizer) {
-        guard gr.state == .ended, touchRoute == .emulated else { return }
+        guard gr.state == .ended, touchRoute == .emulated, !twoFingerMoved else { return }
         if pointerInputMode == .directTouch {
             guard let norm = normalizedVideoPointIfInside(from: gr.location(in: contentView)) else { return }
             moveCursor(to: norm, buttons: .right)
@@ -561,6 +564,7 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
                 let distChange = abs(dist - twoFingerStartDistance)
                 let panChange = distance(center, twoFingerStartCenter)
                 if distChange > 18 && distChange >= panChange * 0.9 {
+                    twoFingerMoved = true
                     twoFingerMode = .pinching
                     if fingersDriveView {
                         // Measure from here on, so the view does not jump by the travel spent deciding.
@@ -569,6 +573,7 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
                         twoFingerStartOffset = panOffset
                     }
                 } else if panChange > 10 {
+                    twoFingerMoved = true
                     if pointerInputMode == .directTouch {
                         let contentPts = direct.map { $0.location(in: contentView) }
                         let contentMid = midpoint(contentPts[0], contentPts[1])
@@ -687,6 +692,7 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         cancelNativeTouches()
         cancelHoldRightClick()
         holdRightClickFired = false
+        twoFingerMoved = false
         usingPointerDevice = false
         touchRoute = pointerInputMode == .directTouch && session.supportsNativeTouch ? .native : .emulated
     }
