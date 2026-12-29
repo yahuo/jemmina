@@ -126,6 +126,12 @@ final class ConnectionStore: ObservableObject {
         }
 
         var nextConnection = connection
+        let targetChanged = existing.map {
+            $0.kind != connection.kind || $0.host != connection.host || $0.effectivePort != connection.effectivePort
+        } ?? false
+        if targetChanged {
+            nextConnection.runsLinux = nil
+        }
         let newRevision: UUID?
         let newAccount: String?
         if let creds = updatedCreds {
@@ -163,11 +169,7 @@ final class ConnectionStore: ObservableObject {
         }
 
         connections = nextConnections
-        if let existing,
-           existing.kind != nextConnection.kind
-            || existing.host != nextConnection.host
-            || existing.effectivePort != nextConnection.effectivePort
-        {
+        if targetChanged {
             deleteThumbnail(for: nextConnection.id)
         }
         if newRevision != nil, oldAccount != newAccount {
@@ -229,9 +231,10 @@ final class ConnectionStore: ObservableObject {
         }
     }
 
-    func markConnected(_ connectionID: UUID) {
+    func markConnected(_ connectionID: UUID, runsLinux: Bool) {
         guard let idx = connections.firstIndex(where: { $0.id == connectionID }) else { return }
         connections[idx].lastConnectedAt = Date()
+        connections[idx].runsLinux = runsLinux ? true : nil
         persistBestEffort()
     }
 
@@ -314,7 +317,7 @@ final class ConnectionStore: ObservableObject {
                 throw NSError(
                     domain: "Jemmina.Credential",
                     code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Password cannot be empty while this credential is used by a Mac or Windows machine."]
+                    userInfo: [NSLocalizedDescriptionKey: "Password cannot be empty while this credential is used by a Mac or RDP machine."]
                 )
             }
             updatedSecrets = secrets

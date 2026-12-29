@@ -672,6 +672,17 @@ static BOOL cb_desktop_resize(rdpContext *context) {
     return TRUE;
 }
 
+/* Whether the server's general capability set, as it came off the wire, names
+ * a Unix as its system: osMajorType, its first field, in little endian.
+ * FreeRDP keeps the set but takes the system from it only on a server. */
+static bool says_unix(rdpSettings *settings) {
+    const size_t general_set = 1; /* CAPSTYPE_GENERAL of MS-RDPBCGR */
+    const UINT32 *sizes = freerdp_settings_get_pointer(settings, FreeRDP_ReceivedCapabilityDataSizes);
+    const BYTE *general =
+        freerdp_settings_get_pointer_array(settings, FreeRDP_ReceivedCapabilityData, general_set);
+    return sizes && general && sizes[general_set] >= 2 && (general[0] | general[1] << 8) == OSMAJORTYPE_UNIX;
+}
+
 static BOOL cb_post_connect(freerdp *instance) {
     RdpBridgeSession *s = session_of_instance(instance);
     if (!gdi_init(instance, PIXEL_FORMAT_BGRA32)) {
@@ -1023,6 +1034,9 @@ static void *worker_thread_main(void *arg) {
     pthread_mutex_unlock(&s->state_mutex);
 
     if (!already_stopping && freerdp_connect(instance)) {
+        if (s->callbacks.on_remote_system) {
+            s->callbacks.on_remote_system(s->callbacks.userdata, says_unix(settings) ? 1 : 0);
+        }
         notify_state(s, RDP_STATE_CONNECTED, 0, "");
 
         HANDLE handles[MAXIMUM_WAIT_OBJECTS];

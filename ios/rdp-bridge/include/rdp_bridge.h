@@ -20,6 +20,8 @@ enum {
 };
 
 typedef void (*rdp_state_cb)(void *userdata, int32_t state, int32_t error_code, const char *message);
+/* Sent once, right before RDP_STATE_CONNECTED. */
+typedef void (*rdp_remote_system_cb)(void *userdata, int32_t runs_linux);
 typedef void (*rdp_resize_cb)(void *userdata, int32_t width, int32_t height);
 typedef void (*rdp_frame_cb)(
     void *userdata,
@@ -60,6 +62,7 @@ typedef struct {
 typedef struct {
     void *userdata;
     rdp_state_cb on_state;
+    rdp_remote_system_cb on_remote_system;
     rdp_resize_cb on_resize;
     rdp_frame_cb on_frame;
     rdp_clipboard_text_cb on_clipboard_text;

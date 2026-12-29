@@ -15,7 +15,7 @@ struct CredentialsSheetView: View {
             Form {
                 Section {
                     if store.credentials.isEmpty {
-                        Text("Save a username and password (or SSH key) once to reuse across Mac, Windows, and Omarchy machines.")
+                        Text("Save a username and password (or SSH key) once to reuse across Mac, RDP, and Omarchy machines.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
@@ -206,7 +206,7 @@ struct CredentialEditorView: View {
                     }
 
                     if missingRequiredPassword {
-                        Text("Required while this credential is used by a Mac or Windows machine.")
+                        Text("Required while this credential is used by a Mac or RDP machine.")
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }

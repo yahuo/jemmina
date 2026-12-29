@@ -2,7 +2,7 @@
 
 Native iPhone & iPad remote desktop client for:
 - **macOS Screen Sharing (High Performance)** via `AppleHPBridge.xcframework`
-- **Windows / RDP** (FreeRDP 3, H.264/AVC444 via OpenH264, dynamic display, audio, clipboard) via `RdpBridge.xcframework`
+- **RDP**: Windows, Linux with GNOME Remote Desktop, and other RDP servers (FreeRDP 3, H.264/AVC444 via OpenH264, dynamic display, audio, clipboard) via `RdpBridge.xcframework`
 - **Omarchy / Hyprland (`gliff`)** over embedded SSH via `GliffBridge.xcframework`
 
 ## Build on macOS

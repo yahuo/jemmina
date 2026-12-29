@@ -101,7 +101,7 @@ private struct ConnectionCardView: View {
             HStack(spacing: 8) {
                 Button(action: onConnect) {
                     HStack(spacing: 8) {
-                        protocolBadge(for: connection.kind)
+                        protocolBadge(for: connection)
 
                         Text(connection.title)
                             .font(.subheadline.weight(.semibold))
@@ -172,7 +172,7 @@ private struct ConnectionCardView: View {
                         // leaves it tappable, on top of the next card.
                         .allowsHitTesting(false)
                 } else {
-                    placeholderSurface(for: connection.kind)
+                    placeholderSurface(for: connection)
                 }
             }
             .clipped()
@@ -185,8 +185,8 @@ private struct ConnectionCardView: View {
     }
 
     @ViewBuilder
-    private func placeholderSurface(for kind: ConnectionKind) -> some View {
-        switch kind {
+    private func placeholderSurface(for connection: Connection) -> some View {
+        switch connection.kind {
         case .mac:
             ZStack {
                 Color.primary.opacity(0.06)
@@ -197,9 +197,17 @@ private struct ConnectionCardView: View {
         case .windows:
             ZStack {
                 Color.blue.opacity(0.1)
-                Image(systemName: "square.grid.2x2.fill")
-                    .font(.system(size: 30, weight: .medium))
-                    .foregroundStyle(Color.blue.opacity(0.7))
+                if connection.runsLinux == true {
+                    Image("LinuxLogo")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 38, height: 38)
+                        .foregroundStyle(Color.blue.opacity(0.7))
+                } else {
+                    Image(systemName: "square.grid.2x2.fill")
+                        .font(.system(size: 30, weight: .medium))
+                        .foregroundStyle(Color.blue.opacity(0.7))
+                }
             }
         case .omarchy:
             ZStack {
@@ -214,8 +222,8 @@ private struct ConnectionCardView: View {
     }
 
     @ViewBuilder
-    private func protocolBadge(for kind: ConnectionKind) -> some View {
-        switch kind {
+    private func protocolBadge(for connection: Connection) -> some View {
+        switch connection.kind {
         case .mac:
             Image(systemName: "apple.logo")
                 .font(.system(size: 12, weight: .medium))
@@ -226,8 +234,17 @@ private struct ConnectionCardView: View {
                     in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                 )
         case .windows:
-            Image(systemName: "square.grid.2x2.fill")
-                .font(.system(size: 11, weight: .medium))
+            Group {
+                if connection.runsLinux == true {
+                    Image("LinuxLogo")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 16, height: 16)
+                } else {
+                    Image(systemName: "square.grid.2x2.fill")
+                        .font(.system(size: 11, weight: .medium))
+                }
+            }
                 .foregroundStyle(Color.blue)
                 .frame(width: 24, height: 24)
                 .background(

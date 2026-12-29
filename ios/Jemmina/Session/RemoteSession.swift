@@ -64,6 +64,8 @@ protocol RemoteSession: AnyObject {
     var delegate: RemoteSessionDelegate? { get set }
     var videoPipeline: VideoDisplayPipeline { get }
     var isAudioMuted: Bool { get set }
+    /// Whether the remote machine named a Unix as its system. Settled by the time `.connected` is reported.
+    var remoteRunsLinux: Bool { get }
 
     func connect(viewportPixels: CGSize, scale: CGFloat, largestScreenSide: Int)
     func disconnect()
@@ -90,4 +92,8 @@ extension RemoteSession {
     func sendClipboardImage(_ pngData: Data) {}
     func sendCtrlAltDel() {}
     func setRdpDisplayScale(_ scale: RdpDisplayScale) {}
+}
+
+extension RemoteSession {
+    var remoteRunsLinux: Bool { false }
 }
