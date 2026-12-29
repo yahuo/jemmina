@@ -558,8 +558,16 @@ pub fn validate_private_key(private_key_pem: &str, passphrase: Option<&str>) -> 
             decode_secret_key(trimmed, pass)
                 .map_err(|e| format!("Invalid SSH private key: {e}"))?
         }
-        "PRIVATE KEY" => decode_secret_key(trimmed, None)
-            .map_err(|e| format!("Invalid SSH private key: {e}"))?,
+        "PRIVATE KEY" => {
+            if pass.is_some() {
+                return Err(
+                    "Invalid SSH private key: unencrypted PKCS#8 key must not have a passphrase"
+                        .to_string(),
+                );
+            }
+            decode_secret_key(trimmed, None)
+                .map_err(|e| format!("Invalid SSH private key: {e}"))?
+        }
         _ => decode_secret_key(trimmed, pass)
             .map_err(|e| format!("Invalid SSH private key: {e}"))?,
     };
@@ -1762,6 +1770,16 @@ mod tests {
                 gliff_validate_private_key(
                     valid_v2.as_ptr(),
                     std::ptr::null(),
+                    err_buf.as_mut_ptr(),
+                    err_buf.len() as i32
+                ),
+                0
+            );
+            // Unencrypted PKCS#8 with non-empty passphrase must be rejected so connect_embedded_ssh never fails.
+            assert_ne!(
+                gliff_validate_private_key(
+                    valid_v2.as_ptr(),
+                    c_good.as_ptr(),
                     err_buf.as_mut_ptr(),
                     err_buf.len() as i32
                 ),
