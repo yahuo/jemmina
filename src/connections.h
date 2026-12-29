@@ -21,6 +21,7 @@ public:
         NameRole,
         ProtocolRole,
         LastUsedRole,
+        RunsLinuxRole,
         ThumbnailRole,
         ThumbnailRevisionRole,
     };
@@ -37,6 +38,8 @@ public:
         QString username;
         QString domain;
         qint64 lastUsed = 0;
+        // What the machine said of itself when it was last connected to.
+        bool runsLinux = false;
         // In-memory only. An open window must not overwrite a newer login.
         quint64 loginRevision = 0;
 
@@ -66,6 +69,7 @@ public:
     QString save(const QVariantMap &fields);
     void remove(const QString &id);
     void setUsername(const QString &id, const QString &username);
+    void setRunsLinux(const QString &id, bool runsLinux);
     void touch(const QString &id);
     bool saveThumbnail(const QString &id, const QImage &image);
     void removeThumbnail(const QString &id);

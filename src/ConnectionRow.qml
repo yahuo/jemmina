@@ -13,6 +13,7 @@ Item {
     required property string name
     required property string protocol
     required property var lastUsed
+    required property bool runsLinux
     required property string thumbnail
     required property int thumbnailRevision
 
@@ -22,7 +23,7 @@ Item {
                                     : protocol === "rdp" ? theme.colors.blue
                                     : protocol === "omarchy" ? theme.colors.cyan : theme.colors.green
     readonly property string protocolGlyph: protocol === "applehp" ? "\u{f0035}"
-                                          : protocol === "rdp" ? "\u{f05b3}"
+                                          : protocol === "rdp" ? (runsLinux ? "\u{f033d}" : "\u{f05b3}")
                                           : protocol === "omarchy" ? "" : "\u{f0379}"
     readonly property string protocolFont: protocol === "omarchy" ? "omarchy" : "monospace"
 

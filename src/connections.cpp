@@ -49,6 +49,7 @@ QVariant ConnectionStore::data(const QModelIndex &index, int role) const {
     case NameRole: return connection.name;
     case ProtocolRole: return connection.protocol;
     case LastUsedRole: return connection.lastUsed;
+    case RunsLinuxRole: return connection.runsLinux;
     case ThumbnailRole: {
         const QString path = thumbnailPath(connection.id);
         return !path.isEmpty() && QFileInfo::exists(path) ? QUrl::fromLocalFile(path).toString() : QString();
@@ -63,6 +64,7 @@ QHash<int, QByteArray> ConnectionStore::roleNames() const {
             {NameRole, "name"},
             {ProtocolRole, "protocol"},
             {LastUsedRole, "lastUsed"},
+            {RunsLinuxRole, "runsLinux"},
             {ThumbnailRole, "thumbnail"},
             {ThumbnailRevisionRole, "thumbnailRevision"}};
 }
@@ -121,6 +123,9 @@ QString ConnectionStore::save(const QVariantMap &fields) {
         if (targetChanged || existing->username != connection.username || existing->domain != connection.domain
             || !fields.value("password").toString().isEmpty())
             ++connection.loginRevision;
+        // Another machine has yet to say what it runs.
+        if (targetChanged)
+            connection.runsLinux = false;
         *existing = connection;
         if (targetChanged)
             removeThumbnail(connection.id);
@@ -150,6 +155,17 @@ void ConnectionStore::setUsername(const QString &id, const QString &username) {
         if (connection.id != id || connection.username == username)
             continue;
         connection.username = username;
+        write();
+        refresh();
+        return;
+    }
+}
+
+void ConnectionStore::setRunsLinux(const QString &id, bool runsLinux) {
+    for (Connection &connection : m_all) {
+        if (connection.id != id || connection.runsLinux == runsLinux)
+            continue;
+        connection.runsLinux = runsLinux;
         write();
         refresh();
         return;
@@ -276,6 +292,7 @@ void ConnectionStore::load() {
         connection.username = object.value("username").toString();
         connection.domain = object.value("domain").toString();
         connection.lastUsed = qint64(object.value("lastUsed").toDouble());
+        connection.runsLinux = object.value("runsLinux").toBool();
         if (!connection.id.isEmpty())
             m_all.append(connection);
     }
@@ -290,7 +307,8 @@ void ConnectionStore::write() {
                                  {"address", connection.address},
                                  {"username", connection.username},
                                  {"domain", connection.domain},
-                                 {"lastUsed", double(connection.lastUsed)}});
+                                 {"lastUsed", double(connection.lastUsed)},
+                                 {"runsLinux", connection.runsLinux}});
     }
     QString error;
     QDir().mkpath(QFileInfo(m_path).absolutePath());
