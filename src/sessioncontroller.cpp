@@ -63,6 +63,8 @@ SessionController::SessionController(const QString &id, ConnectionStore *connect
         if (m_session)
             sendViewport();
     });
+    m_thumbnailTimer.setSingleShot(true);
+    connect(&m_thumbnailTimer, &QTimer::timeout, this, &SessionController::captureThumbnail);
     connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &SessionController::localClipboardChanged);
 }
 
@@ -140,9 +142,12 @@ void SessionController::start(const QString &password) {
     m_typedUsername.clear();
     m_typedPassword.clear();
     m_remember = false;
+    m_connectedOnce = false;
+    m_thumbnailTried = false;
     m_sharedText.clear();
     m_sharedImage.clear();
     connect(m_session, &Session::stateChanged, this, &SessionController::sessionStateChanged);
+    connect(m_session, &Session::frameChanged, this, &SessionController::sessionFrameChanged);
     connect(m_session, &Session::remoteClipboardChanged, this, &SessionController::remoteClipboardChanged);
     connect(m_session, &Session::remoteClipboardImageChanged, this, &SessionController::remoteClipboardImageChanged);
     connect(m_session, &Session::credentialsRequested, this, [this](bool needsUsername, const QString &username) {
@@ -158,6 +163,7 @@ void SessionController::start(const QString &password) {
 
 void SessionController::sessionStateChanged() {
     if (m_session->state() == Session::Connected) {
+        m_connectedOnce = true;
         const auto *connection = m_connections->find(m_sessionId);
         if (connection && connection->loginRevision == m_loginRevision) {
             if (m_remember && !m_typedPassword.isEmpty())
@@ -169,7 +175,13 @@ void SessionController::sessionStateChanged() {
         // The window may have settled on its size while this was connecting.
         sendViewport();
         localClipboardChanged();
+        if (!m_session->frame().isNull() || m_session->videoFrame())
+            m_thumbnailTimer.start(150);
     } else if (m_session->state() == Session::Closed) {
+        m_thumbnailTimer.stop();
+        captureThumbnail();
+        m_connectedOnce = false;
+        m_thumbnailTried = false;
         setQuestion({});
         m_skipSavedPassword = m_session->authFailed();
         // An ended session closes its window; a failed one stays, to say why.
@@ -265,6 +277,10 @@ void SessionController::closeSession(const QString &reason) {
 void SessionController::drop() {
     ++m_opening;
     m_viewportSettled.stop();
+    m_thumbnailTimer.stop();
+    captureThumbnail();
+    m_connectedOnce = false;
+    m_thumbnailTried = false;
     setQuestion({});
     m_sessionId.clear();
     if (!m_session)
@@ -316,6 +332,26 @@ void SessionController::setViewport(int width, int height, qreal scale) {
     m_scale = scale;
     if (m_session)
         m_viewportSettled.start();
+}
+
+void SessionController::sessionFrameChanged() {
+    if (!m_connectedOnce || m_thumbnailTried || m_thumbnailTimer.isActive() || !m_session)
+        return;
+    if (!m_session->frame().isNull() || m_session->videoFrame())
+        m_thumbnailTimer.start(150);
+}
+
+// Once shortly after the first frame, in case the app never gets to close the
+// session, and once more as it closes.
+void SessionController::captureThumbnail() {
+    if (!m_connectedOnce || !m_session)
+        return;
+    const auto *connection = m_connections->find(m_sessionId);
+    if (!connection || connection->loginRevision != m_loginRevision)
+        return;
+    // Tried is enough: a picture that cannot be had is not asked for on every frame.
+    m_thumbnailTried = true;
+    m_connections->saveThumbnail(m_sessionId, m_session->snapshot(ConnectionStore::maxThumbnailSide));
 }
 
 void SessionController::setQuestion(const QVariantMap &question) {

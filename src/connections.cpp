@@ -8,8 +8,28 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QUrl>
 #include <QUuid>
 #include <algorithm>
+
+namespace {
+
+constexpr int thumbnailJpegQuality = 80;
+
+bool validThumbnailId(const QString &id) {
+    if (id.isEmpty())
+        return false;
+    for (const QChar c : id) {
+        const ushort u = c.unicode();
+        const bool ok = (u >= '0' && u <= '9') || (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || u == '-'
+                        || u == '_';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+} // namespace
 
 ConnectionStore::ConnectionStore(const QString &path, QObject *parent) : QAbstractListModel(parent), m_path(path) {
     load();
@@ -29,12 +49,22 @@ QVariant ConnectionStore::data(const QModelIndex &index, int role) const {
     case NameRole: return connection.name;
     case ProtocolRole: return connection.protocol;
     case LastUsedRole: return connection.lastUsed;
+    case ThumbnailRole: {
+        const QString path = thumbnailPath(connection.id);
+        return !path.isEmpty() && QFileInfo::exists(path) ? QUrl::fromLocalFile(path).toString() : QString();
+    }
+    case ThumbnailRevisionRole: return m_thumbnailRevisions.value(connection.id, 0);
     }
     return {};
 }
 
 QHash<int, QByteArray> ConnectionStore::roleNames() const {
-    return {{IdRole, "connectionId"}, {NameRole, "name"}, {ProtocolRole, "protocol"}, {LastUsedRole, "lastUsed"}};
+    return {{IdRole, "connectionId"},
+            {NameRole, "name"},
+            {ProtocolRole, "protocol"},
+            {LastUsedRole, "lastUsed"},
+            {ThumbnailRole, "thumbnail"},
+            {ThumbnailRevisionRole, "thumbnailRevision"}};
 }
 
 void ConnectionStore::setFilter(const QString &filter) {
@@ -87,11 +117,13 @@ QString ConnectionStore::save(const QVariantMap &fields) {
 
     auto existing = std::find_if(m_all.begin(), m_all.end(), [&](const Connection &c) { return c.id == connection.id; });
     if (existing != m_all.end()) {
-        if (existing->protocol != connection.protocol || existing->address != connection.address
-            || existing->username != connection.username || existing->domain != connection.domain
+        const bool targetChanged = existing->protocol != connection.protocol || existing->address != connection.address;
+        if (targetChanged || existing->username != connection.username || existing->domain != connection.domain
             || !fields.value("password").toString().isEmpty())
             ++connection.loginRevision;
         *existing = connection;
+        if (targetChanged)
+            removeThumbnail(connection.id);
     } else {
         m_all.append(connection);
     }
@@ -105,6 +137,10 @@ void ConnectionStore::remove(const QString &id) {
     m_all.removeIf([&](const Connection &connection) { return connection.id == id; });
     if (m_all.size() == before)
         return;
+    const QString path = thumbnailPath(id);
+    if (!path.isEmpty())
+        QFile::remove(path);
+    m_thumbnailRevisions.remove(id);
     write();
     refresh();
 }
@@ -128,6 +164,58 @@ void ConnectionStore::touch(const QString &id) {
         write();
         refresh();
         return;
+    }
+}
+
+QString ConnectionStore::thumbnailPath(const QString &id) const {
+    if (!validThumbnailId(id))
+        return {};
+    return QFileInfo(m_path).absolutePath() + QStringLiteral("/thumbnails/") + id + QStringLiteral(".jpg");
+}
+
+bool ConnectionStore::saveThumbnail(const QString &id, const QImage &image) {
+    if (image.isNull() || !find(id))
+        return false;
+    const QString path = thumbnailPath(id);
+    if (path.isEmpty())
+        return false;
+
+    const QImage scaled = (image.width() > maxThumbnailSide || image.height() > maxThumbnailSide)
+                              ? image.scaled(maxThumbnailSide, maxThumbnailSide, Qt::KeepAspectRatio,
+                                             Qt::SmoothTransformation)
+                              : image;
+    const QString thumbDir = QFileInfo(path).absolutePath();
+    QDir().mkpath(thumbDir);
+    QFile::setPermissions(thumbDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    if (!scaled.save(&file, "JPG", thumbnailJpegQuality) || !file.commit())
+        return false;
+
+    m_thumbnailRevisions[id] = m_thumbnailRevisions.value(id, 0) + 1;
+    const int row = rowOf(id);
+    if (row >= 0) {
+        const QModelIndex idx = index(row);
+        emit dataChanged(idx, idx, {ThumbnailRole, ThumbnailRevisionRole});
+    }
+    return true;
+}
+
+void ConnectionStore::removeThumbnail(const QString &id) {
+    const QString path = thumbnailPath(id);
+    const bool existed = !path.isEmpty() && QFileInfo::exists(path);
+    if (existed)
+        QFile::remove(path);
+    if (!existed && !m_thumbnailRevisions.contains(id))
+        return;
+    m_thumbnailRevisions[id] = m_thumbnailRevisions.value(id, 0) + 1;
+    const int row = rowOf(id);
+    if (row >= 0) {
+        const QModelIndex idx = index(row);
+        emit dataChanged(idx, idx, {ThumbnailRole, ThumbnailRevisionRole});
     }
 }
 

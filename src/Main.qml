@@ -83,6 +83,26 @@ ApplicationWindow {
         win.searching = false
         list.forceActiveFocus()
     }
+    function moveHorizontal(step) {
+        if (list.count <= 0)
+            return
+        const delta = win.rightToLeft ? -step : step
+        list.currentIndex = Math.max(0, Math.min(list.count - 1, list.currentIndex + delta))
+    }
+    function moveVertical(rows) {
+        if (list.count <= 0)
+            return
+        const cols = list.columns
+        const next = list.currentIndex + rows * cols
+        if (next >= 0 && next < list.count) {
+            list.currentIndex = next
+        } else if (rows > 0) {
+            const currentRow = Math.floor(list.currentIndex / cols)
+            const lastRow = Math.floor((list.count - 1) / cols)
+            if (currentRow < lastRow)
+                list.currentIndex = list.count - 1
+        }
+    }
 
     Shortcut { sequence: "?"; enabled: win.listKeys || help.opened; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: win.listKeys; onActivated: Qt.quit() }
@@ -91,8 +111,10 @@ ApplicationWindow {
     Shortcut { sequence: "D"; enabled: win.listKeys && list.count > 0; onActivated: removal.open() }
     Shortcut { sequence: "/"; enabled: win.listKeys; onActivated: win.openSearch() }
     Shortcut { sequence: "Escape"; enabled: win.listKeys && win.searching; onActivated: win.closeSearch() }
-    Shortcut { sequence: "Up"; enabled: win.listKeys; onActivated: list.decrementCurrentIndex() }
-    Shortcut { sequence: "Down"; enabled: win.listKeys; onActivated: list.incrementCurrentIndex() }
+    Shortcut { sequence: "Left"; enabled: win.listKeys; onActivated: win.moveHorizontal(-1) }
+    Shortcut { sequence: "Right"; enabled: win.listKeys; onActivated: win.moveHorizontal(1) }
+    Shortcut { sequence: "Up"; enabled: win.listKeys; onActivated: win.moveVertical(-1) }
+    Shortcut { sequence: "Down"; enabled: win.listKeys; onActivated: win.moveVertical(1) }
     Shortcut { sequence: "Home"; enabled: win.listKeys && list.count > 0; onActivated: list.currentIndex = 0 }
     Shortcut { sequence: "End"; enabled: win.listKeys && list.count > 0; onActivated: list.currentIndex = list.count - 1 }
     Shortcut { sequence: "Return"; enabled: win.listKeys; onActivated: win.openCurrent() }
@@ -105,13 +127,13 @@ ApplicationWindow {
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        // Keep the name and date within one glance on wide screens.
+        // Keep the cards balanced and centered on wide screens.
         ColumnLayout {
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.margins: 24
-            width: Math.min(parent.width - 48, 880)
+            width: Math.min(parent.width - 48, 1000)
             spacing: 16
 
             RowLayout {
@@ -151,14 +173,16 @@ ApplicationWindow {
                 }
             }
 
-            ListView {
+            GridView {
                 id: list
                 objectName: "list"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
                 focus: true
-                spacing: 2
+                readonly property int columns: Math.max(2, Math.floor(width / 290))
+                cellWidth: Math.floor(width / columns)
+                cellHeight: Math.round((cellWidth - 12) * 10 / 16) + 60
                 // The window's shortcuts move the cursor, so that
                 // they work wherever the keyboard is.
                 keyNavigationEnabled: false

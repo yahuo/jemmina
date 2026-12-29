@@ -56,6 +56,9 @@ public:
     // The latest picture when it came as a video frame for the GPU to draw
     // (see VideoNode) and not as an image. Safe from any thread.
     std::shared_ptr<VideoFrame> videoFrame() const;
+    // The latest picture as an image, whichever way it came; a video frame is
+    // shrunk to `longestSide`. It needs no window, and outlives the connection.
+    QImage snapshot(int longestSide) const;
 
     // What the view showing this session draws with: OpenGL or not, whether
     // that takes DMA-BUFs, and the GPU it runs on, as its DRM render node.
