@@ -122,6 +122,22 @@ final class VideoDisplayPipeline {
         lock.unlock()
     }
 
+    /// Configures gliff H.264 format from `StreamConfig.extradata` (Annex B or AVCC `avcC`).
+    func configureGliffH264(extradata: Data) {
+        guard let parsed = VideoCodecUtils.parseH264Extradata(extradata) else { return }
+        let combined = parsed.sps + parsed.pps
+        lock.lock()
+        if !invalidated, combined != lastParameterSets || lastCodec != .h264 {
+            if let desc = makeFormatDescription(codec: .h264, parameterSets: combined) {
+                formatDescription = desc
+                lastParameterSets = combined
+                lastCodec = .h264
+                waitingForKeyframe = true
+            }
+        }
+        lock.unlock()
+    }
+
     /// Enqueues a gliff H.264 Annex B frame (extracting inline SPS/PPS and converting to AVCC).
     /// Copies bytes synchronously before returning.
     func enqueueGliffH264Frame(bytes: UnsafePointer<UInt8>, length: Int, isKeyframe: Bool) {

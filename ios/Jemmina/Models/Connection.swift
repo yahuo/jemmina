@@ -42,8 +42,21 @@ struct Connection: Identifiable, Codable, Equatable, Hashable {
         return trimmed.isEmpty ? host : trimmed
     }
 
+    static let validPortRange = 1...65535
+
+    /// Parses an optional port string. Empty/whitespace represents the protocol default (`0`).
+    /// Returns `nil` when non-empty input is not an integer in `1...65535`.
+    static func parsePortInput(_ text: String) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return 0 }
+        guard let value = Int(trimmed), validPortRange.contains(value) else {
+            return nil
+        }
+        return value
+    }
+
     var effectivePort: Int {
-        port > 0 ? port : kind.defaultPort
+        Self.validPortRange.contains(port) ? port : kind.defaultPort
     }
 
     var subtitle: String {

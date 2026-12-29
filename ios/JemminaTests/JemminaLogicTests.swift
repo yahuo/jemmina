@@ -291,4 +291,128 @@ final class JemminaLogicTests: XCTestCase {
         // Impossible cap returns nil cleanly
         XCTAssertNil(SessionController.prepareClipboardPNG(rawPNG: fullPNG, image: image, maxBytes: 10))
     }
+
+    // MARK: - Review Fixes Regression Tests
+
+    func testParseH264ExtradataSupportsAnnexBAndAVCC() {
+        let sps = Data([0x67, 0x64, 0x00, 0x28, 0xAC])
+        let pps = Data([0x68, 0xEE, 0x3C, 0x80])
+
+        // Annex B extradata
+        var annexB = Data([0x00, 0x00, 0x00, 0x01])
+        annexB.append(sps)
+        annexB.append(contentsOf: [0x00, 0x00, 0x01])
+        annexB.append(pps)
+        let parsedAnnexB = VideoCodecUtils.parseH264Extradata(annexB)
+        XCTAssertEqual(parsedAnnexB?.sps, [sps])
+        XCTAssertEqual(parsedAnnexB?.pps, [pps])
+
+        // AVCDecoderConfigurationRecord (avcC)
+        var avcC = Data([
+            0x01, 0x64, 0x00, 0x28, 0xFF, 0xE1,
+            0x00, UInt8(sps.count),
+        ])
+        avcC.append(sps)
+        avcC.append(contentsOf: [0x01, 0x00, UInt8(pps.count)])
+        avcC.append(pps)
+        let parsedAVCC = VideoCodecUtils.parseH264Extradata(avcC)
+        XCTAssertEqual(parsedAVCC?.sps, [sps])
+        XCTAssertEqual(parsedAVCC?.pps, [pps])
+
+        // Malformed / truncated returns nil
+        XCTAssertNil(VideoCodecUtils.parseH264Extradata(Data([0x01, 0x64, 0x00])))
+        XCTAssertNil(VideoCodecUtils.parseH264Extradata(Data()))
+    }
+
+    func testConnectionPortParsingAndEffectivePortBounds() {
+        XCTAssertEqual(Connection.parsePortInput(""), 0)
+        XCTAssertEqual(Connection.parsePortInput("   "), 0)
+        XCTAssertEqual(Connection.parsePortInput("1"), 1)
+        XCTAssertEqual(Connection.parsePortInput("5900"), 5900)
+        XCTAssertEqual(Connection.parsePortInput("65535"), 65535)
+
+        XCTAssertNil(Connection.parsePortInput("0"))
+        XCTAssertNil(Connection.parsePortInput("-1"))
+        XCTAssertNil(Connection.parsePortInput("65536"))
+        XCTAssertNil(Connection.parsePortInput("999999999999"))
+        XCTAssertNil(Connection.parsePortInput("abc"))
+
+        let badPortMac = Connection(name: "Mac", kind: .mac, host: "mac.local", port: 999999, username: "u")
+        XCTAssertEqual(badPortMac.effectivePort, 5900)
+        let badPortOmarchy = Connection(name: "Box", kind: .omarchy, host: "box.local", port: -5, username: "u")
+        XCTAssertEqual(badPortOmarchy.effectivePort, 22)
+    }
+
+    func testValidatePrivateKeyPEMAcceptsValidAndRejectsInvalid() {
+        // Valid OpenSSH payload with openssh-key-v1\0 magic (>= 32 bytes)
+        var openSSHBytes = Data("openssh-key-v1\0".utf8)
+        openSSHBytes.append(Data(repeating: 0x42, count: 48))
+        let validOpenSSH = """
+        -----BEGIN OPENSSH PRIVATE KEY-----
+        \(openSSHBytes.base64EncodedString())
+        -----END OPENSSH PRIVATE KEY-----
+        """
+        XCTAssertNoThrow(try ConnectionStore.validatePrivateKeyPEM(validOpenSSH))
+
+        // Valid PKCS#8 DER SEQUENCE (0x30 ...)
+        var pkcs8Bytes = Data([0x30, 0x2E])
+        pkcs8Bytes.append(Data(repeating: 0x11, count: 46))
+        let validPKCS8 = """
+        -----BEGIN PRIVATE KEY-----
+        \(pkcs8Bytes.base64EncodedString())
+        -----END PRIVATE KEY-----
+        """
+        XCTAssertNoThrow(try ConnectionStore.validatePrivateKeyPEM(validPKCS8))
+
+        // Public key line must be rejected
+        XCTAssertThrowsError(try ConnectionStore.validatePrivateKeyPEM("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest user@host"))
+
+        // PEM public key must be rejected
+        let pemPublic = """
+        -----BEGIN PUBLIC KEY-----
+        \(pkcs8Bytes.base64EncodedString())
+        -----END PUBLIC KEY-----
+        """
+        XCTAssertThrowsError(try ConnectionStore.validatePrivateKeyPEM(pemPublic))
+
+        // Truncated PEM (missing footer) must be rejected
+        let truncated = """
+        -----BEGIN OPENSSH PRIVATE KEY-----
+        \(openSSHBytes.base64EncodedString())
+        """
+        XCTAssertThrowsError(try ConnectionStore.validatePrivateKeyPEM(truncated))
+
+        // OpenSSH header without openssh-key-v1 magic must be rejected
+        let badMagic = """
+        -----BEGIN OPENSSH PRIVATE KEY-----
+        \(Data(repeating: 0xAA, count: 64).base64EncodedString())
+        -----END OPENSSH PRIVATE KEY-----
+        """
+        XCTAssertThrowsError(try ConnectionStore.validatePrivateKeyPEM(badMagic))
+    }
+
+    func testConnectionStoreSaveFailsWhenPersistencePathUnwritable() throws {
+        let blockerFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jemmina-blocker-\(UUID().uuidString)")
+        try Data("not-a-directory".utf8).write(to: blockerFile)
+        defer { try? FileManager.default.removeItem(at: blockerFile) }
+
+        let store = ConnectionStore(directory: blockerFile)
+        let conn = Connection(name: "Test", kind: .mac, host: "mac.local", port: 5900, username: "alice")
+        XCTAssertThrowsError(try store.save(conn, password: "secret", privateKeyPEM: nil, passphrase: nil))
+        XCTAssertTrue(store.connections.isEmpty)
+        XCTAssertEqual(store.password(for: conn.id), "")
+    }
+
+    func testStickyModifierIsLockedMatchesEvdev() {
+        var sm = StickyModifierStateMachine()
+        XCTAssertFalse(sm.isLocked(evdev: KeyMap.evdevLeftCtrl))
+        _ = sm.tap(.ctrl) // oneShot
+        XCTAssertFalse(sm.isLocked(evdev: KeyMap.evdevLeftCtrl))
+        _ = sm.tap(.ctrl) // locked
+        XCTAssertTrue(sm.isLocked(evdev: KeyMap.evdevLeftCtrl))
+        XCTAssertFalse(sm.isLocked(evdev: KeyMap.evdevRightCtrl))
+        _ = sm.tap(.ctrl) // off
+        XCTAssertFalse(sm.isLocked(evdev: KeyMap.evdevLeftCtrl))
+    }
 }

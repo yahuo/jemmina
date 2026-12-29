@@ -95,4 +95,74 @@ enum VideoCodecUtils {
 
         return H264AnnexBResult(sps: sps, pps: pps, avccData: avcc, containsIDR: containsIDR)
     }
+
+    /// Parses H.264 stream extradata into SPS/PPS parameter sets, accepting either
+    /// Annex B start-code delimited NALUs or an ISO 14496-15 AVCDecoderConfigurationRecord (`avcC`).
+    static func parseH264Extradata(_ data: Data) -> (sps: [Data], pps: [Data])? {
+        guard !data.isEmpty else { return nil }
+
+        let startsWithAnnexB =
+            (data.count >= 4 && data[data.startIndex] == 0 && data[data.startIndex + 1] == 0
+                && data[data.startIndex + 2] == 0 && data[data.startIndex + 3] == 1)
+            || (data.count >= 3 && data[data.startIndex] == 0 && data[data.startIndex + 1] == 0
+                && data[data.startIndex + 2] == 1)
+
+        if startsWithAnnexB {
+            let parsed = convertH264AnnexBToAVCC(data)
+            if !parsed.sps.isEmpty && !parsed.pps.isEmpty {
+                return (parsed.sps, parsed.pps)
+            }
+            return nil
+        }
+
+        if let avcC = parseAVCDecoderConfigurationRecord(data) {
+            return avcC
+        }
+
+        let fallback = convertH264AnnexBToAVCC(data)
+        if !fallback.sps.isEmpty && !fallback.pps.isEmpty {
+            return (fallback.sps, fallback.pps)
+        }
+        return nil
+    }
+
+    private static func parseAVCDecoderConfigurationRecord(_ data: Data) -> (sps: [Data], pps: [Data])? {
+        // configurationVersion(1) + profile(1) + compat(1) + level(1) + lengthSize(1) + numSPS(1) + numPPS(1)
+        guard data.count >= 7 else { return nil }
+        let bytes = Array(data)
+        guard bytes[0] == 1 else { return nil }
+
+        var offset = 5
+        let numSPS = Int(bytes[offset] & 0x1F)
+        offset += 1
+
+        var sps: [Data] = []
+        sps.reserveCapacity(numSPS)
+        for _ in 0..<numSPS {
+            guard offset + 2 <= bytes.count else { return nil }
+            let len = (Int(bytes[offset]) << 8) | Int(bytes[offset + 1])
+            offset += 2
+            guard len > 0, offset + len <= bytes.count else { return nil }
+            sps.append(Data(bytes[offset..<(offset + len)]))
+            offset += len
+        }
+
+        guard offset < bytes.count else { return nil }
+        let numPPS = Int(bytes[offset])
+        offset += 1
+
+        var pps: [Data] = []
+        pps.reserveCapacity(numPPS)
+        for _ in 0..<numPPS {
+            guard offset + 2 <= bytes.count else { return nil }
+            let len = (Int(bytes[offset]) << 8) | Int(bytes[offset + 1])
+            offset += 2
+            guard len > 0, offset + len <= bytes.count else { return nil }
+            pps.append(Data(bytes[offset..<(offset + len)]))
+            offset += len
+        }
+
+        guard !sps.isEmpty && !pps.isEmpty else { return nil }
+        return (sps, pps)
+    }
 }

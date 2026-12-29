@@ -653,7 +653,8 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private func releasePendingHardwareOneShots() {
         guard let pending = activeHardwareOneShots else { return }
         activeHardwareOneShots = nil
-        for mod in pending.modifiers.reversed() where !activeHardwareKeys.contains(mod) {
+        for mod in pending.modifiers.reversed()
+        where !activeHardwareKeys.contains(mod) && !stickyModifiers.isLocked(evdev: mod) {
             session.sendKey(evdev: mod, down: false, shifted: false)
         }
     }
@@ -694,7 +695,7 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             guard let self else { return }
             self.releasePendingHardwareOneShots()
             let effect = self.stickyModifiers.tap(mod)
-            for transition in effect.remoteTransitions {
+            for transition in effect.remoteTransitions where !self.activeHardwareKeys.contains(transition.evdev) {
                 self.session.sendKey(evdev: transition.evdev, down: transition.down, shifted: false)
             }
             self.accessoryBar.updateStickyStates(self.stickyModifiers)
@@ -748,8 +749,11 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             let shifted = key.modifierFlags.contains(.shift)
                 || stickyModifiers.hasActiveShift
                 || oneShots.contains(KeyMap.evdevLeftShift)
+            let alreadyLocked = stickyModifiers.isLocked(evdev: evdev)
             activeHardwareKeys.insert(evdev)
-            session.sendKey(evdev: evdev, down: true, shifted: shifted)
+            if !alreadyLocked {
+                session.sendKey(evdev: evdev, down: true, shifted: shifted)
+            }
         }
         if !handled {
             super.pressesBegan(presses, with: event)
@@ -776,7 +780,9 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             let shifted = key.modifierFlags.contains(.shift)
                 || stickyModifiers.hasActiveShift
                 || (ownedOneShots?.contains(KeyMap.evdevLeftShift) ?? false)
-            session.sendKey(evdev: evdev, down: false, shifted: shifted)
+            if !stickyModifiers.isLocked(evdev: evdev) {
+                session.sendKey(evdev: evdev, down: false, shifted: shifted)
+            }
             if ownedOneShots != nil {
                 releasePendingHardwareOneShots()
             }

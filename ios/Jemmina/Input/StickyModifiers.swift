@@ -49,6 +49,13 @@ struct StickyModifierStateMachine: Equatable {
         state(of: .shift) != .off
     }
 
+    func isLocked(evdev: UInt32) -> Bool {
+        for mod in StickyModifier.allCases where mod.evdevKeycode == evdev {
+            return states[mod] == .locked
+        }
+        return false
+    }
+
     struct TapEffect: Equatable {
         let newState: StickyState
         /// Remote key transitions to emit immediately upon tapping the modifier button.
