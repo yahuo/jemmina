@@ -1,5 +1,6 @@
 import Foundation
 import GliffBridge
+import UIKit
 
 struct StoredConnectionCredentials {
     var password: String
@@ -26,9 +27,11 @@ private struct SSHKeyBundle: Codable {
 final class ConnectionStore: ObservableObject {
     @Published private(set) var connections: [Connection] = []
     @Published private(set) var credentials: [SavedCredential] = []
+    @Published private(set) var thumbnailRevisions: [UUID: Int] = [:]
 
     private let fileURL: URL
     private let credentialsFileURL: URL
+    private let thumbnails: ThumbnailStore
 
     init(directory: URL? = nil) {
         let baseDir: URL
@@ -41,6 +44,7 @@ final class ConnectionStore: ObservableObject {
         try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
         self.fileURL = baseDir.appendingPathComponent("connections.json")
         self.credentialsFileURL = baseDir.appendingPathComponent("credentials.json")
+        self.thumbnails = ThumbnailStore(directory: baseDir.appendingPathComponent("thumbnails", isDirectory: true))
         load()
     }
 
@@ -159,6 +163,13 @@ final class ConnectionStore: ObservableObject {
         }
 
         connections = nextConnections
+        if let existing,
+           existing.kind != nextConnection.kind
+            || existing.host != nextConnection.host
+            || existing.effectivePort != nextConnection.effectivePort
+        {
+            deleteThumbnail(for: nextConnection.id)
+        }
         if newRevision != nil, oldAccount != newAccount {
             try? KeychainStore.delete(account: oldAccount)
         }
@@ -166,12 +177,55 @@ final class ConnectionStore: ObservableObject {
 
     func delete(_ connection: Connection) {
         connections.removeAll { $0.id == connection.id }
+        deleteThumbnail(for: connection.id)
         persistBestEffort()
         try? KeychainStore.delete(
             account: KeychainStore.credentialsAccount(for: connection.id, revision: connection.credentialRevision)
         )
         if connection.credentialRevision != nil {
             try? KeychainStore.delete(account: KeychainStore.credentialsAccount(for: connection.id, revision: nil))
+        }
+    }
+
+    // MARK: - Thumbnails
+
+    func thumbnailImage(for connectionID: UUID) -> UIImage? {
+        thumbnails.image(for: connectionID)
+    }
+
+    func thumbnailURL(for connectionID: UUID) -> URL {
+        thumbnails.fileURL(for: connectionID)
+    }
+
+    @discardableResult
+    func saveThumbnail(_ image: UIImage, for connectionID: UUID) -> Bool {
+        guard connection(for: connectionID) != nil else { return false }
+        guard thumbnails.save(image, for: connectionID) else { return false }
+        bumpThumbnailRevision(for: connectionID)
+        return true
+    }
+
+    @discardableResult
+    func saveThumbnailJPEG(_ jpeg: Data, decodedImage: UIImage? = nil, for connectionID: UUID) -> Bool {
+        guard connection(for: connectionID) != nil else { return false }
+        guard thumbnails.saveJPEG(jpeg, decodedImage: decodedImage, for: connectionID) else { return false }
+        bumpThumbnailRevision(for: connectionID)
+        return true
+    }
+
+    func deleteThumbnail(for connectionID: UUID) {
+        thumbnails.delete(for: connectionID)
+        bumpThumbnailRevision(for: connectionID)
+    }
+
+    private func bumpThumbnailRevision(for connectionID: UUID) {
+        let next = (thumbnailRevisions[connectionID] ?? 0) + 1
+        if Thread.isMainThread {
+            thumbnailRevisions[connectionID] = next
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.thumbnailRevisions[connectionID] = (self?.thumbnailRevisions[connectionID] ?? 0) + 1
+            }
         }
     }
 

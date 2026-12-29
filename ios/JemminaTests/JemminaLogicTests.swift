@@ -836,4 +836,88 @@ final class JemminaLogicTests: XCTestCase {
         )
         session.disconnect()
     }
+
+    // MARK: - Thumbnails
+
+    func testThumbnailStoreDownscalesPersistsAndCleansUpOnTargetChangeOrDelete() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jemmina-thumbs-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ConnectionStore(directory: tempDir)
+        var conn = Connection(name: "Studio", kind: .mac, host: "studio.local", port: 5900, username: "alice")
+        try store.save(conn, password: nil, privateKeyPEM: nil, passphrase: nil)
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let source = UIGraphicsImageRenderer(size: CGSize(width: 1280, height: 800), format: format).image { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 1280, height: 800))
+        }
+
+        XCTAssertTrue(store.saveThumbnail(source, for: conn.id))
+        let thumbURL = store.thumbnailURL(for: conn.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: thumbURL.path))
+
+        let reloaded = ConnectionStore(directory: tempDir)
+        let loaded = try XCTUnwrap(reloaded.thumbnailImage(for: conn.id))
+        let cg = try XCTUnwrap(loaded.cgImage)
+        XCTAssertLessThanOrEqual(max(cg.width, cg.height), Int(ThumbnailStore.maxPixelDimension))
+        XCTAssertEqual(cg.width, 640)
+        XCTAssertEqual(cg.height, 400)
+
+        // Renaming keeps the cached thumbnail.
+        conn.name = "Studio Pro"
+        try reloaded.save(conn, password: nil, privateKeyPEM: nil, passphrase: nil)
+        XCTAssertNotNil(reloaded.thumbnailImage(for: conn.id))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: thumbURL.path))
+
+        // Changing target host clears the stale thumbnail.
+        conn.host = "other.local"
+        try reloaded.save(conn, password: nil, privateKeyPEM: nil, passphrase: nil)
+        XCTAssertNil(reloaded.thumbnailImage(for: conn.id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: thumbURL.path))
+
+        // Deleting a connection also removes its thumbnail file.
+        XCTAssertTrue(reloaded.saveThumbnail(source, for: conn.id))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: thumbURL.path))
+        reloaded.delete(conn)
+        XCTAssertNil(reloaded.thumbnailImage(for: conn.id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: thumbURL.path))
+    }
+
+    func testVideoPipelineCapturesBGRAThumbnailAndClearsOnReset() throws {
+        let pipeline = VideoDisplayPipeline()
+        XCTAssertNil(pipeline.snapshotSource())
+
+        let width = 1280
+        let height = 720
+        var frame = [UInt8](repeating: 0, count: width * height * 4)
+        for offset in stride(from: 0, to: frame.count, by: 4) {
+            frame[offset] = 0xCC     // B
+            frame[offset + 1] = 0x66 // G
+            frame[offset + 2] = 0x22 // R
+            frame[offset + 3] = 0x00 // X (BGRX with zero fourth byte must stay opaque)
+        }
+        frame.withUnsafeBufferPointer { buf in
+            pipeline.enqueueBGRAFrame(bytes: buf.baseAddress!, width: width, height: height, stride: width * 4)
+        }
+
+        let image = try XCTUnwrap(pipeline.renderThumbnail(maxDimension: 640))
+        let cg = try XCTUnwrap(image.cgImage)
+        XCTAssertEqual(cg.width, 640)
+        XCTAssertEqual(cg.height, 360)
+
+        // Remote disconnect invalidates the display pipeline before notifying the
+        // session delegate, so the latest frame must stay available for one last
+        // thumbnail capture until explicitly cleared or reset.
+        pipeline.invalidate()
+        XCTAssertNotNil(pipeline.renderThumbnail(maxDimension: 640))
+
+        pipeline.clearSnapshot()
+        XCTAssertNil(pipeline.snapshotSource())
+
+        pipeline.reset()
+        XCTAssertNil(pipeline.snapshotSource())
+    }
 }

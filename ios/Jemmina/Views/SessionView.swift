@@ -12,8 +12,13 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
     @Published private(set) var rdpDisplayScale: RdpDisplayScale = .auto
     @Published private(set) var transientNotice: String?
 
+    private static let thumbnailQueue = DispatchQueue(label: "com.jemmina.thumbnail", qos: .utility)
+
     var onToggleToolbar: (() -> Void)?
     private var noticeTask: Task<Void, Never>?
+    private var initialThumbnailTask: Task<Void, Never>?
+    private var hasConnectedInCurrentSession = false
+    private var targetFingerprint: (kind: ConnectionKind, host: String, port: Int)?
 
     let store: ConnectionStore
     let connectionID: UUID
@@ -42,6 +47,7 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
             return AppleHPSession(connection: fallback, password: "", videoPipeline: pipeline)
         }
         title = conn.title
+        targetFingerprint = (conn.kind, conn.host, conn.effectivePort)
         var effectiveConn = conn
         effectiveConn.username = store.resolvedUsername(for: conn)
         switch conn.kind {
@@ -81,6 +87,9 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
     }
 
     func reconnect() {
+        initialThumbnailTask?.cancel()
+        captureThumbnailAsync(clearAfterCapture: true)
+        hasConnectedInCurrentSession = false
         session.disconnect()
         session = makeSession()
         session.delegate = self
@@ -104,6 +113,9 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
     func disconnectByUser() {
         closedByUser = true
         shouldAutoReconnectOnForeground = false
+        initialThumbnailTask?.cancel()
+        captureThumbnailAsync(clearAfterCapture: true)
+        hasConnectedInCurrentSession = false
         canvasView?.releaseAllInputs()
         session.disconnect()
     }
@@ -115,6 +127,9 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
             if !closedByUser {
                 switch state {
                 case .connected, .connecting:
+                    initialThumbnailTask?.cancel()
+                    captureThumbnailAsync(clearAfterCapture: true)
+                    hasConnectedInCurrentSession = false
                     shouldAutoReconnectOnForeground = true
                     session.disconnect()
                 default:
@@ -267,9 +282,53 @@ final class SessionController: ObservableObject, RemoteSessionDelegate {
         guard session === self.session else { return }
         self.state = state
         if case .connected = state {
+            hasConnectedInCurrentSession = true
             store.markConnected(connectionID)
+            scheduleInitialThumbnailCapture()
         } else if case .disconnected = state {
+            initialThumbnailTask?.cancel()
+            captureThumbnailAsync(clearAfterCapture: true)
+            hasConnectedInCurrentSession = false
             canvasView?.releaseAllInputs()
+        }
+    }
+
+    private func scheduleInitialThumbnailCapture() {
+        initialThumbnailTask?.cancel()
+        initialThumbnailTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.0))
+            guard !Task.isCancelled, let self, self.hasConnectedInCurrentSession else { return }
+            self.captureThumbnailAsync(clearAfterCapture: false)
+        }
+    }
+
+    private func captureThumbnailAsync(clearAfterCapture: Bool) {
+        let pipeline = session.videoPipeline
+        let source = hasConnectedInCurrentSession ? pipeline.snapshotSource() : nil
+        if clearAfterCapture {
+            pipeline.clearSnapshot()
+        }
+        guard let source, let fingerprint = targetFingerprint else {
+            return
+        }
+        let store = self.store
+        let connectionID = self.connectionID
+        Self.thumbnailQueue.async {
+            guard let image = VideoDisplayPipeline.renderThumbnail(from: source),
+                  let prepared = ThumbnailStore.prepareJPEG(from: image)
+            else {
+                return
+            }
+            DispatchQueue.main.async {
+                guard let current = store.connection(for: connectionID),
+                      current.kind == fingerprint.kind,
+                      current.host == fingerprint.host,
+                      current.effectivePort == fingerprint.port
+                else {
+                    return
+                }
+                store.saveThumbnailJPEG(prepared.data, decodedImage: prepared.image, for: connectionID)
+            }
         }
     }
 

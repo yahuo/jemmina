@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ConnectionListView: View {
     @ObservedObject var store: ConnectionStore
@@ -6,6 +7,10 @@ struct ConnectionListView: View {
     @State private var creatingNew = false
     @State private var showingCredentialsSheet = false
     @State private var activeConnection: Connection?
+
+    private let gridColumns = [
+        GridItem(.adaptive(minimum: 165, maximum: 280), spacing: 14),
+    ]
 
     var body: some View {
         NavigationStack {
@@ -20,89 +25,24 @@ struct ConnectionListView: View {
                         .buttonStyle(.borderedProminent)
                     }
                 } else {
-                    List {
-                        ForEach(store.connections) { conn in
-                            HStack(spacing: 12) {
-                                Button {
-                                    activeConnection = conn
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        machineLogo(for: conn.kind)
-
-                                        Text(conn.title)
-                                            .font(.headline)
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-
-                                        Spacer(minLength: 8)
-                                    }
-                                    .padding(.vertical, 3)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-
-                                Menu {
-                                    Button {
-                                        activeConnection = conn
-                                    } label: {
-                                        Label("Connect", systemImage: "play.fill")
-                                    }
-                                    Button {
-                                        editingConnection = conn
-                                    } label: {
-                                        Label("Edit", systemImage: "pencil")
-                                    }
-                                    Divider()
-                                    Button(role: .destructive) {
-                                        store.delete(conn)
-                                    } label: {
-                                        Label("Delete", systemImage: "trash")
-                                    }
-                                } label: {
-                                    Image(systemName: "ellipsis")
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 32, height: 32)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.borderless)
-                                .tint(.secondary)
-                                .accessibilityLabel("More actions for \(conn.title)")
-                            }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    store.delete(conn)
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                                Button {
-                                    editingConnection = conn
-                                } label: {
-                                    Label("Edit", systemImage: "pencil")
-                                }
-                                .tint(.blue)
-                            }
-                            .contextMenu {
-                                Button {
-                                    activeConnection = conn
-                                } label: {
-                                    Label("Connect", systemImage: "play.fill")
-                                }
-                                Button {
-                                    editingConnection = conn
-                                } label: {
-                                    Label("Edit", systemImage: "pencil")
-                                }
-                                Button(role: .destructive) {
-                                    store.delete(conn)
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
+                    ScrollView {
+                        LazyVGrid(columns: gridColumns, spacing: 14) {
+                            ForEach(store.connections) { conn in
+                                ConnectionCardView(
+                                    connection: conn,
+                                    thumbnail: store.thumbnailImage(for: conn.id),
+                                    thumbnailRevision: store.thumbnailRevisions[conn.id] ?? 0,
+                                    onConnect: { activeConnection = conn },
+                                    onEdit: { editingConnection = conn },
+                                    onDelete: { store.delete(conn) }
+                                )
                             }
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .padding(.bottom, 24)
                     }
-                    .listStyle(.insetGrouped)
-                    .contentMargins(.top, 8, for: .scrollContent)
+                    .background(Color(uiColor: .systemGroupedBackground))
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -138,38 +78,168 @@ struct ConnectionListView: View {
             }
         }
     }
+}
+
+private struct ConnectionCardView: View {
+    let connection: Connection
+    let thumbnail: UIImage?
+    let thumbnailRevision: Int
+    let onConnect: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+
+    private let cornerRadius: CGFloat = 14
+
+    var body: some View {
+        let _ = thumbnailRevision
+        VStack(spacing: 0) {
+            Button(action: onConnect) {
+                previewArea
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 8) {
+                Button(action: onConnect) {
+                    HStack(spacing: 8) {
+                        protocolBadge(for: connection.kind)
+
+                        Text(connection.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Menu {
+                    Button(action: onConnect) {
+                        Label("Connect", systemImage: "play.fill")
+                    }
+                    Button(action: onEdit) {
+                        Label("Edit", systemImage: "pencil")
+                    }
+                    Divider()
+                    Button(role: .destructive, action: onDelete) {
+                        Label("Delete", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .tint(.secondary)
+                .accessibilityLabel("More actions for \(connection.title)")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.06), radius: 4, x: 0, y: 2)
+        .contextMenu {
+            Button(action: onConnect) {
+                Label("Connect", systemImage: "play.fill")
+            }
+            Button(action: onEdit) {
+                Label("Edit", systemImage: "pencil")
+            }
+            Button(role: .destructive, action: onDelete) {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+
+    private var previewArea: some View {
+        Color.clear
+            .aspectRatio(16 / 10, contentMode: .fit)
+            // A tall desktop keeps its top, where the bars and titles are.
+            .overlay(alignment: .top) {
+                if let thumbnail {
+                    Image(uiImage: thumbnail)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    placeholderSurface(for: connection.kind)
+                }
+            }
+            .clipped()
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.06))
+                    .frame(height: 0.5)
+            }
+    }
 
     @ViewBuilder
-    private func machineLogo(for kind: ConnectionKind) -> some View {
+    private func placeholderSurface(for kind: ConnectionKind) -> some View {
+        switch kind {
+        case .mac:
+            ZStack {
+                Color.primary.opacity(0.06)
+                Image(systemName: "apple.logo")
+                    .font(.system(size: 32, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.55))
+            }
+        case .windows:
+            ZStack {
+                Color.blue.opacity(0.1)
+                Image(systemName: "square.grid.2x2.fill")
+                    .font(.system(size: 30, weight: .medium))
+                    .foregroundStyle(Color.blue.opacity(0.7))
+            }
+        case .omarchy:
+            ZStack {
+                Color.cyan.opacity(0.1)
+                Image("OmarchyLogo")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 34, height: 34)
+                    .foregroundStyle(Color.cyan.opacity(0.8))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func protocolBadge(for kind: ConnectionKind) -> some View {
         switch kind {
         case .mac:
             Image(systemName: "apple.logo")
-                .font(.system(size: 17, weight: .medium))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.primary)
-                .frame(width: 36, height: 36)
+                .frame(width: 24, height: 24)
                 .background(
                     Color.primary.opacity(0.1),
-                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                 )
         case .windows:
             Image(systemName: "square.grid.2x2.fill")
-                .font(.system(size: 16, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Color.blue)
-                .frame(width: 36, height: 36)
+                .frame(width: 24, height: 24)
                 .background(
                     Color.blue.opacity(0.14),
-                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                 )
         case .omarchy:
             Image("OmarchyLogo")
                 .resizable()
                 .scaledToFit()
-                .frame(width: 19, height: 19)
+                .frame(width: 13, height: 13)
                 .foregroundStyle(Color.cyan)
-                .frame(width: 36, height: 36)
+                .frame(width: 24, height: 24)
                 .background(
                     Color.cyan.opacity(0.14),
-                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                 )
         }
     }
