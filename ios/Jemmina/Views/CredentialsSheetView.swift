@@ -15,7 +15,7 @@ struct CredentialsSheetView: View {
             Form {
                 Section {
                     if store.credentials.isEmpty {
-                        Text("Save a username and password (or SSH key) once to reuse across Mac and Omarchy machines.")
+                        Text("Save a username and password (or SSH key) once to reuse across Mac, Windows, and Omarchy machines.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
@@ -184,11 +184,11 @@ struct CredentialEditorView: View {
                         HStack(spacing: 8) {
                             Group {
                                 if showPassword {
-                                    TextField(isUsedByMac ? "Required" : "Optional", text: $password)
+                                    TextField(requiresPassword ? "Required" : "Optional", text: $password)
                                         .textInputAutocapitalization(.never)
                                         .autocorrectionDisabled()
                                 } else {
-                                    SecureField(isUsedByMac ? "Required" : "Optional", text: $password)
+                                    SecureField(requiresPassword ? "Required" : "Optional", text: $password)
                                 }
                             }
                             .multilineTextAlignment(.trailing)
@@ -205,8 +205,8 @@ struct CredentialEditorView: View {
                         }
                     }
 
-                    if missingRequiredMacPassword {
-                        Text("Required while this credential is used by a Mac machine.")
+                    if missingRequiredPassword {
+                        Text("Required while this credential is used by a Mac or Windows machine.")
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
@@ -249,7 +249,7 @@ struct CredentialEditorView: View {
                         }
                     }
 
-                    if missingAnyAuthMethod && !missingRequiredMacPassword {
+                    if missingAnyAuthMethod && !missingRequiredPassword {
                         Text("Enter a password or include an SSH private key.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -288,13 +288,13 @@ struct CredentialEditorView: View {
         return pub
     }
 
-    private var isUsedByMac: Bool {
+    private var requiresPassword: Bool {
         guard let existing else { return false }
-        return store.connectionsUsing(existing.id).contains(where: { $0.kind == .mac })
+        return store.connectionsUsing(existing.id).contains(where: { $0.kind == .mac || $0.kind == .windows })
     }
 
-    private var missingRequiredMacPassword: Bool {
-        isUsedByMac && secretsLoaded && password.isEmpty
+    private var missingRequiredPassword: Bool {
+        requiresPassword && secretsLoaded && password.isEmpty
     }
 
     private var hasPrivateKeyInput: Bool {
@@ -307,7 +307,7 @@ struct CredentialEditorView: View {
 
     private var canSave: Bool {
         !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !missingRequiredMacPassword
+            && !missingRequiredPassword
             && !missingAnyAuthMethod
     }
 

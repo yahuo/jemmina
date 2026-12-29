@@ -5,15 +5,16 @@ import UIKit
 final class InputAccessoryBar: UIInputView {
     var onSpecialKey: ((UInt32) -> Void)?
     var onModifierTap: ((StickyModifier) -> Void)?
+    var onSendCtrlAltDel: (() -> Void)?
     var onSendClipboard: (() -> Void)?
     var onDismissKeyboard: (() -> Void)?
 
     private var modifierButtons: [StickyModifier: UIButton] = [:]
 
-    init(superLabel: String) {
+    init(superLabel: String, showCtrlAltDel: Bool = false) {
         super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 46), inputViewStyle: .keyboard)
         allowsSelfSizing = true
-        setupViews(superLabel: superLabel)
+        setupViews(superLabel: superLabel, showCtrlAltDel: showCtrlAltDel)
     }
 
     required init?(coder: NSCoder) {
@@ -43,7 +44,7 @@ final class InputAccessoryBar: UIInputView {
         }
     }
 
-    private func setupViews(superLabel: String) {
+    private func setupViews(superLabel: String, showCtrlAltDel: Bool) {
         let scroll = UIScrollView()
         scroll.showsHorizontalScrollIndicator = false
         scroll.contentInsetAdjustmentBehavior = .never
@@ -103,6 +104,13 @@ final class InputAccessoryBar: UIInputView {
         stack.addArrangedSubview(makeKeyButton(systemImage: "arrow.up", accessibilityLabel: "Up", evdev: KeyMap.evdevUp))
         stack.addArrangedSubview(makeKeyButton(systemImage: "arrow.down", accessibilityLabel: "Down", evdev: KeyMap.evdevDown))
         stack.addArrangedSubview(makeKeyButton(systemImage: "arrow.right", accessibilityLabel: "Right", evdev: KeyMap.evdevRight))
+
+        if showCtrlAltDel {
+            let cadBtn = makeButton(title: "Ctrl+Alt+Del") { [weak self] in
+                self?.onSendCtrlAltDel?()
+            }
+            stack.addArrangedSubview(cadBtn)
+        }
 
         let pasteBtn = makeButton(systemImage: "doc.on.clipboard", width: 38, accessibilityLabel: "Send Clipboard") { [weak self] in
             self?.onSendClipboard?()

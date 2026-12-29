@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreMedia
+import CoreVideo
 import Foundation
 import UIKit
 
@@ -34,11 +35,14 @@ final class VideoDisplayPipeline {
     private var invalidated = false
     private var lastKeyframeRequestTime: CFAbsoluteTime = 0
     private var frameCounter: Int64 = 0
+    private var bgraPool: CVPixelBufferPool?
+    private var bgraPoolSize: (width: Int, height: Int) = (0, 0)
 
     init(displayLayer: AVSampleBufferDisplayLayer = AVSampleBufferDisplayLayer()) {
         self.displayLayer = displayLayer
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = UIColor.black.cgColor
+        displayLayer.isOpaque = true
     }
 
     func reset() {
@@ -49,6 +53,8 @@ final class VideoDisplayPipeline {
         lastCodec = nil
         waitingForKeyframe = true
         frameCounter = 0
+        bgraPool = nil
+        bgraPoolSize = (0, 0)
         lock.unlock()
         displayLayer.sampleBufferRenderer.flush()
     }
@@ -57,6 +63,8 @@ final class VideoDisplayPipeline {
         lock.lock()
         invalidated = true
         _onRequestKeyframe = nil
+        bgraPool = nil
+        bgraPoolSize = (0, 0)
         lock.unlock()
         displayLayer.sampleBufferRenderer.flush()
     }
@@ -190,6 +198,115 @@ final class VideoDisplayPipeline {
             maybeRequestKeyframeLocked()
         }
         lock.unlock()
+    }
+
+    /// Enqueues an uncompressed BGRA/BGRX framebuffer (used by FreeRDP GDI/GFX output).
+    /// Copies pixels synchronously into a pooled `CVPixelBuffer` before returning.
+    func enqueueBGRAFrame(
+        bytes: UnsafePointer<UInt8>,
+        width: Int,
+        height: Int,
+        stride: Int
+    ) {
+        let minRowBytes = width * 4
+        guard width > 0, height > 0, stride >= minRowBytes else { return }
+
+        lock.lock()
+        defer { lock.unlock() }
+        if invalidated { return }
+
+        let renderer = displayLayer.sampleBufferRenderer
+        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+            renderer.flush()
+        }
+
+        guard let pixelBuffer = acquireBGRAPixelBufferLocked(width: width, height: height) else {
+            return
+        }
+
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        if let dstBase = CVPixelBufferGetBaseAddress(pixelBuffer)?.assumingMemoryBound(to: UInt8.self) {
+            let dstStride = CVPixelBufferGetBytesPerRow(pixelBuffer)
+            if dstStride == stride {
+                memcpy(dstBase, bytes, stride * height)
+            } else {
+                for row in 0..<height {
+                    memcpy(dstBase + row * dstStride, bytes + row * stride, minRowBytes)
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+
+        var imgDesc: CMVideoFormatDescription?
+        let descStatus = CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescriptionOut: &imgDesc
+        )
+        guard descStatus == noErr, let imgDesc else { return }
+
+        frameCounter += 1
+        var timing = CMSampleTimingInfo(
+            duration: .invalid,
+            presentationTimeStamp: CMTime(value: frameCounter, timescale: 60),
+            decodeTimeStamp: .invalid
+        )
+        var sampleBuffer: CMSampleBuffer?
+        let sampleStatus = CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescription: imgDesc,
+            sampleTiming: &timing,
+            sampleBufferOut: &sampleBuffer
+        )
+        guard sampleStatus == noErr, let sampleBuffer else { return }
+
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(
+                dict,
+                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
+            )
+        }
+
+        if renderer.status == .failed {
+            renderer.flush()
+        }
+        renderer.enqueue(sampleBuffer)
+    }
+
+    private func acquireBGRAPixelBufferLocked(width: Int, height: Int) -> CVPixelBuffer? {
+        if bgraPool == nil || bgraPoolSize.width != width || bgraPoolSize.height != height {
+            bgraPool = nil
+            bgraPoolSize = (0, 0)
+            let poolAttrs: [CFString: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey: 4,
+            ]
+            let bufferAttrs: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey: width,
+                kCVPixelBufferHeightKey: height,
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+            ]
+            var newPool: CVPixelBufferPool?
+            let status = CVPixelBufferPoolCreate(
+                kCFAllocatorDefault,
+                poolAttrs as CFDictionary,
+                bufferAttrs as CFDictionary,
+                &newPool
+            )
+            guard status == kCVReturnSuccess, let newPool else {
+                return nil
+            }
+            bgraPool = newPool
+            bgraPoolSize = (width, height)
+        }
+
+        guard let pool = bgraPool else { return nil }
+        var buffer: CVPixelBuffer?
+        let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
+        return status == kCVReturnSuccess ? buffer : nil
     }
 
     func markNeedsKeyframe() {

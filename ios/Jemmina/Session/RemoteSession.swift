@@ -21,6 +21,13 @@ enum HostKeyPrompt: Equatable, Identifiable {
             return "mismatch:\(host):\(port):\(actual)"
         }
     }
+
+    var isTLSCertificate: Bool {
+        switch self {
+        case .unknown(_, _, let keyType, _), .mismatch(_, _, let keyType, _, _):
+            return keyType == "TLS"
+        }
+    }
 }
 
 struct CursorState {
@@ -68,6 +75,8 @@ protocol RemoteSession: AnyObject {
     func sendKey(evdev: UInt32, down: Bool, shifted: Bool)
     func sendClipboardText(_ text: String)
     func sendClipboardImage(_ pngData: Data)
+    func sendCtrlAltDel()
+    func setRdpDisplayScale(_ scale: RdpDisplayScale)
     func updateViewport(pixels: CGSize, scale: CGFloat, largestScreenSide: Int)
     func releaseAllInputs()
 }
@@ -79,4 +88,6 @@ extension RemoteSession {
     }
 
     func sendClipboardImage(_ pngData: Data) {}
+    func sendCtrlAltDel() {}
+    func setRdpDisplayScale(_ scale: RdpDisplayScale) {}
 }

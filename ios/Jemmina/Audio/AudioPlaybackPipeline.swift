@@ -113,8 +113,9 @@ final class AudioRingBuffer {
     }
 }
 
-/// Decodes macOS Screen Sharing audio (AAC-ELD `'aace'`) via Core Audio `AudioConverter`
-/// and plays low-latency stereo PCM through `AVAudioEngine`.
+/// Plays low-latency stereo PCM through `AVAudioEngine`, supporting both:
+/// - macOS Screen Sharing compressed audio (AAC-ELD `'aace'`) decoded via Core Audio `AudioConverter`
+/// - Windows RDP uncompressed 16-bit PCM (`rdpsnd`) fed directly to the ring buffer
 final class AudioPlaybackPipeline {
     private static let noMoreDataStatus: OSStatus = 0x6E6D6461 // 'nmda'
 
@@ -126,6 +127,8 @@ final class AudioPlaybackPipeline {
     private var pcmScratch: [Float] = []
     private var maxOutputFrames: Int = 2048
     private var inputChannels: UInt32 = 2
+    private var pcmSampleRate: Int = 0
+    private var pcmChannels: Int = 0
     private var invalidated = false
     private var engineStarted = false
     private var _isMuted = false
@@ -225,14 +228,90 @@ final class AudioPlaybackPipeline {
             return
         }
 
+        guard setupEngineLocked(sampleRate: sampleRate) else {
+            AudioConverterDispose(newConverter)
+            return
+        }
+
+        maxOutputFrames = max(framesPerPacket, 2048)
+        inputChannels = UInt32(channels)
+        pcmScratch = [Float](repeating: 0, count: maxOutputFrames * 2)
+        converter = newConverter
+        installObserversLocked()
+        startEngineIfNeededLocked()
+    }
+
+    /// Configures direct 16-bit little-endian PCM playback (used by Windows RDP `rdpsnd`).
+    func configurePCM(sampleRate: Int, channels: Int, bitsPerSample: Int) {
+        guard sampleRate >= 8000, (channels == 1 || channels == 2), bitsPerSample == 16 else {
+            return
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard !invalidated else { return }
+        if engine != nil && converter == nil && pcmSampleRate == sampleRate && pcmChannels == channels {
+            return
+        }
+
+        teardownLocked()
+        guard setupEngineLocked(sampleRate: sampleRate) else { return }
+        pcmSampleRate = sampleRate
+        pcmChannels = channels
+        installObserversLocked()
+        startEngineIfNeededLocked()
+    }
+
+    /// Converts interleaved signed 16-bit LE PCM (mono or stereo) to stereo Float32 and enqueues it.
+    func enqueuePCM16(bytes: UnsafePointer<UInt8>, length: Int) {
+        guard length > 0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard !invalidated, let ringBuffer, pcmChannels == 1 || pcmChannels == 2 else { return }
+
+        let bytesPerFrame = pcmChannels * 2
+        let frameCount = length / bytesPerFrame
+        guard frameCount > 0 else { return }
+
+        if !engineStarted {
+            startEngineIfNeededLocked()
+        }
+
+        let neededFloats = frameCount * 2
+        if pcmScratch.count < neededFloats {
+            pcmScratch = [Float](repeating: 0, count: neededFloats)
+        }
+        let scale: Float = 1.0 / 32768.0
+        pcmScratch.withUnsafeMutableBufferPointer { outBuf in
+            guard let dst = outBuf.baseAddress else { return }
+            if pcmChannels == 2 {
+                for i in 0..<frameCount {
+                    let off = i * 4
+                    let l = Int16(bitPattern: UInt16(bytes[off]) | (UInt16(bytes[off + 1]) << 8))
+                    let r = Int16(bitPattern: UInt16(bytes[off + 2]) | (UInt16(bytes[off + 3]) << 8))
+                    dst[i * 2] = Float(l) * scale
+                    dst[i * 2 + 1] = Float(r) * scale
+                }
+            } else {
+                for i in 0..<frameCount {
+                    let off = i * 2
+                    let s = Int16(bitPattern: UInt16(bytes[off]) | (UInt16(bytes[off + 1]) << 8))
+                    let sample = Float(s) * scale
+                    dst[i * 2] = sample
+                    dst[i * 2 + 1] = sample
+                }
+            }
+            ringBuffer.writeInterleavedStereo(dst, frameCount: frameCount)
+        }
+    }
+
+    private func setupEngineLocked(sampleRate: Int) -> Bool {
         guard let renderFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: Double(sampleRate),
             channels: 2,
             interleaved: false
         ) else {
-            AudioConverterDispose(newConverter)
-            return
+            return false
         }
 
         let ring = AudioRingBuffer(sampleRate: sampleRate)
@@ -262,17 +341,11 @@ final class AudioPlaybackPipeline {
         try? session.setPreferredIOBufferDuration(0.01)
         try? session.setActive(true)
 
-        maxOutputFrames = max(framesPerPacket, 2048)
-        inputChannels = UInt32(channels)
-        pcmScratch = [Float](repeating: 0, count: maxOutputFrames * 2)
-        converter = newConverter
         ringBuffer = ring
         engine = newEngine
         sourceNode = node
         engineStarted = false
-
-        installObserversLocked()
-        startEngineIfNeededLocked()
+        return true
     }
 
     func enqueuePacket(bytes: UnsafePointer<UInt8>, length: Int) {
@@ -436,6 +509,8 @@ final class AudioPlaybackPipeline {
             AudioConverterDispose(converter)
             self.converter = nil
         }
+        pcmSampleRate = 0
+        pcmChannels = 0
         pcmScratch.removeAll()
     }
 }

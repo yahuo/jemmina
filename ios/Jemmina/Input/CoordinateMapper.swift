@@ -110,6 +110,56 @@ enum CoordinateMapper {
         return (n.x * logicalW, n.y * logicalH)
     }
 
+    /// Port of `RdpSession::desktopSizeFor` from desktop Jemmina:
+    /// clamps within 200..8192, rounds width down to even, and scales down proportionally
+    /// if the server caps total desktop area.
+    static func rdpDesktopSizeFor(pixels: CGSize, maxArea: UInt64 = 0) -> CGSize {
+        guard pixels.width >= 2, pixels.height >= 2 else {
+            return CGSize(width: 1280, height: 800)
+        }
+        var width = min(max(Int(pixels.width), 200), 8192) & ~1
+        var height = min(max(Int(pixels.height), 200), 8192)
+        if maxArea > 0, UInt64(width) * UInt64(height) > maxArea {
+            let factor = sqrt(Double(maxArea) / Double(UInt64(width) * UInt64(height)))
+            width = min(max(Int(floor(Double(width) * factor)) & ~1, 200), 8192)
+            height = min(max(Int(floor(Double(height) * factor)), 200), 8192)
+            if UInt64(width) * UInt64(height) > maxArea {
+                width = min(max(Int(maxArea / UInt64(height)) & ~1, 200), 8192)
+            }
+            if UInt64(width) * UInt64(height) > maxArea {
+                height = min(max(Int(maxArea / UInt64(width)), 200), 8192)
+            }
+        }
+        return CGSize(width: width, height: height)
+    }
+
+    /// Computes the effective Windows RDP `DesktopScaleFactor` (1.0...2.0 in 0.25 steps).
+    /// When `override` is `.auto`, @3x iPhones keep a usable logical desktop (150% on standard iPhones)
+    /// while large iPads stay at 200%.
+    static func rdpScaleFor(
+        pixels: CGSize,
+        displayScale: CGFloat,
+        override: RdpDisplayScale = .auto
+    ) -> CGFloat {
+        if let fixed = override.scaleFactor {
+            return fixed
+        }
+        let clampedDisplay = max(displayScale, 1.0)
+        guard pixels.width >= 2, pixels.height >= 2 else {
+            return min(floor(clampedDisplay * 4.0 + 1e-6) / 4.0, 2.0)
+        }
+        let shortSide = min(pixels.width, pixels.height)
+        let longSide = max(pixels.width, pixels.height)
+        let raw = min(clampedDisplay, 2.0, shortSide / 720.0, longSide / 1024.0)
+        let stepped = floor(raw * 4.0 + 1e-6) / 4.0
+        return min(max(stepped, 1.0), 2.0)
+    }
+
+    /// Maps normalized 0..1 coordinates to RDP desktop pixel coordinates.
+    static func rdpPoint(normalized: CGPoint, desktop: CGSize) -> (x: Int32, y: Int32) {
+        appleHPPoint(normalized: normalized, framebuffer: desktop)
+    }
+
     /// Computes aspect-fit video rect inside `container`.
     static func aspectFitRect(videoSize: CGSize, in container: CGRect) -> CGRect {
         guard videoSize.width > 0, videoSize.height > 0,
@@ -124,6 +174,19 @@ enum CoordinateMapper {
             y: container.midY - h / 2,
             width: w,
             height: h
+        )
+    }
+
+    /// Aspect-fit rect snapped to the device pixel grid, so a framebuffer whose pixel size matches
+    /// `container` is displayed 1:1 instead of being resampled.
+    static func pixelAlignedFitRect(videoSize: CGSize, in container: CGRect, displayScale: CGFloat) -> CGRect {
+        let fit = aspectFitRect(videoSize: videoSize, in: container)
+        let scale = max(displayScale, 1)
+        return CGRect(
+            x: (fit.minX * scale).rounded() / scale,
+            y: (fit.minY * scale).rounded() / scale,
+            width: (fit.width * scale).rounded() / scale,
+            height: (fit.height * scale).rounded() / scale
         )
     }
 
@@ -165,13 +228,35 @@ enum CoordinateMapper {
         }
 
         // Clamp offset so scaled video rect cannot be panned off-screen.
-        let scaledW = baseVideoRect.width * zoom
-        let scaledH = baseVideoRect.height * zoom
-        let maxOffsetX = max(0, (scaledW - viewportSize.width) / 2)
-        let maxOffsetY = max(0, (scaledH - viewportSize.height) / 2)
-        offset.x = min(max(offset.x, -maxOffsetX), maxOffsetX)
-        offset.y = min(max(offset.y, -maxOffsetY), maxOffsetY)
+        offset.x = clampPan(
+            offset.x, minEdge: baseVideoRect.minX, maxEdge: baseVideoRect.maxX,
+            center: center.x, viewport: viewportSize.width, zoom: zoom
+        )
+        offset.y = clampPan(
+            offset.y, minEdge: baseVideoRect.minY, maxEdge: baseVideoRect.maxY,
+            center: center.y, viewport: viewportSize.height, zoom: zoom
+        )
         return offset
+    }
+
+    /// Clamps a pan offset on one axis against the scaled edges of a video rect that is not
+    /// necessarily centered in the viewport: a scaled rect larger than the viewport keeps covering
+    /// it, a smaller one stays inside it at the position closest to unpanned.
+    private static func clampPan(
+        _ offset: CGFloat,
+        minEdge: CGFloat,
+        maxEdge: CGFloat,
+        center: CGFloat,
+        viewport: CGFloat,
+        zoom: CGFloat
+    ) -> CGFloat {
+        // Offsets that put the scaled min edge at 0 and the scaled max edge at the viewport end.
+        let toMin = -(center + (minEdge - center) * zoom)
+        let toMax = viewport - (center + (maxEdge - center) * zoom)
+        if toMax <= toMin {
+            return min(max(offset, toMax), toMin)
+        }
+        return min(max(0, toMin), toMax)
     }
 }
 

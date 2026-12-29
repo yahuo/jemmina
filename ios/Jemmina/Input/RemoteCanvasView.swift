@@ -34,6 +34,16 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     private var remoteVideoSize = CGSize(width: 1920, height: 1080)
+
+    /// Safe-area rect of the session layout in view coordinates. When set (Windows RDP), the framebuffer
+    /// is laid out inside it on the device pixel grid, so a desktop sized to that area is shown 1:1.
+    var pixelAlignedVideoFrame: CGRect? {
+        didSet {
+            if pixelAlignedVideoFrame != oldValue {
+                setNeedsLayout()
+            }
+        }
+    }
     private var normalizedCursor = CGPoint(x: 0.5, y: 0.5)
     private var cursorState = CursorState.defaultArrow
 
@@ -90,7 +100,16 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         self.session = session
         self.videoLayer = session.videoPipeline.displayLayer
         self.defaultArrowImage = Self.makeDefaultArrowImage()
-        self.accessoryBar = InputAccessoryBar(superLabel: session.kind == .mac ? "Cmd" : "Super")
+        let superLabel: String
+        switch session.kind {
+        case .mac: superLabel = "Cmd"
+        case .windows: superLabel = "Win"
+        case .omarchy: superLabel = "Super"
+        }
+        self.accessoryBar = InputAccessoryBar(
+            superLabel: superLabel,
+            showCtrlAltDel: session.kind == .windows
+        )
         super.init(frame: .zero)
         backgroundColor = .black
         isMultipleTouchEnabled = true
@@ -126,7 +145,7 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         CATransaction.setDisableActions(true)
         contentView.transform = .identity
         contentView.frame = bounds
-        videoLayer.frame = contentView.bounds
+        layoutVideoLayer()
         applyZoomTransform()
         updateCursorLayerPosition()
         CATransaction.commit()
@@ -142,7 +161,7 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             videoLayer.removeFromSuperlayer()
             videoLayer = newLayer
             videoLayer.videoGravity = .resizeAspect
-            videoLayer.frame = contentView.bounds
+            layoutVideoLayer()
             contentView.layer.insertSublayer(videoLayer, below: cursorLayer)
             CATransaction.commit()
         }
@@ -153,6 +172,7 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         remoteVideoSize = size
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        layoutVideoLayer()
         applyZoomTransform()
         updateCursorLayerPosition()
         CATransaction.commit()
@@ -204,7 +224,18 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     private var baseVideoRect: CGRect {
-        CoordinateMapper.aspectFitRect(videoSize: remoteVideoSize, in: bounds)
+        guard let frame = pixelAlignedVideoFrame else {
+            return CoordinateMapper.aspectFitRect(videoSize: remoteVideoSize, in: bounds)
+        }
+        return CoordinateMapper.pixelAlignedFitRect(
+            videoSize: remoteVideoSize,
+            in: frame,
+            displayScale: window?.screen.scale ?? UIScreen.main.scale
+        )
+    }
+
+    private func layoutVideoLayer() {
+        videoLayer.frame = pixelAlignedVideoFrame == nil ? contentView.bounds : baseVideoRect
     }
 
     private func applyZoomTransform() {
@@ -699,6 +730,9 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
                 self.session.sendKey(evdev: transition.evdev, down: transition.down, shifted: false)
             }
             self.accessoryBar.updateStickyStates(self.stickyModifiers)
+        }
+        accessoryBar.onSendCtrlAltDel = { [weak self] in
+            self?.session.sendCtrlAltDel()
         }
         accessoryBar.onSendClipboard = { [weak self] in
             self?.onSendClipboard?()
