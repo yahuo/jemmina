@@ -2,17 +2,15 @@ import UIKit
 
 /// Keyboard accessory bar providing Esc, Tab, sticky modifiers (Ctrl/Alt/Cmd/Shift),
 /// arrow keys, clipboard send, and the switch to the shortcut keyboard.
-final class InputAccessoryBar: UIInputView {
+final class InputAccessoryBar: KeyboardBar {
     var onSpecialKey: ((UInt32) -> Void)?
     var onModifierTap: ((StickyModifier) -> Void)?
     var onSendClipboard: (() -> Void)?
-    var onShowShortcutKeyboard: (() -> Void)?
 
     private var modifierButtons: [StickyModifier: UIButton] = [:]
 
     init(superLabel: String) {
-        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 46), inputViewStyle: .keyboard)
-        allowsSelfSizing = true
+        super.init(switchImage: "command", switchLabel: "Shortcut Keyboard")
         setupViews(superLabel: superLabel)
     }
 
@@ -21,7 +19,7 @@ final class InputAccessoryBar: UIInputView {
     }
 
     override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.noIntrinsicMetric, height: 46)
+        CGSize(width: UIView.noIntrinsicMetric, height: Self.height)
     }
 
     func updateStickyStates(_ machine: StickyModifierStateMachine) {
@@ -44,61 +42,6 @@ final class InputAccessoryBar: UIInputView {
     }
 
     private func setupViews(superLabel: String) {
-        // Outside the scroll view, so it stays visible in portrait.
-        let shortcutsBtn = makeButton(
-            systemImage: "command",
-            width: 40,
-            accessibilityLabel: "Shortcut Keyboard"
-        ) { [weak self] in
-            self?.onShowShortcutKeyboard?()
-        }
-        addSubview(shortcutsBtn)
-
-        let scroll = UIScrollView()
-        scroll.showsHorizontalScrollIndicator = false
-        scroll.contentInsetAdjustmentBehavior = .never
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(scroll)
-
-        let container = UIView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(container)
-
-        let stack = UIStackView()
-        stack.axis = .horizontal
-        stack.spacing = 6
-        stack.alignment = .center
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(stack)
-
-        let preferredContainerWidth = container.widthAnchor.constraint(
-            equalTo: scroll.frameLayoutGuide.widthAnchor
-        )
-        preferredContainerWidth.priority = .defaultLow
-
-        NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: shortcutsBtn.leadingAnchor, constant: -6),
-            shortcutsBtn.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
-            shortcutsBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
-            scroll.topAnchor.constraint(equalTo: topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            container.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            container.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            container.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            container.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            container.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
-            container.widthAnchor.constraint(greaterThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor),
-            preferredContainerWidth,
-
-            stack.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -8),
-            stack.heightAnchor.constraint(equalToConstant: 36),
-        ])
-
         stack.addArrangedSubview(makeKeyButton(title: "Esc", evdev: KeyMap.evdevEsc))
         stack.addArrangedSubview(makeKeyButton(title: "Tab", evdev: KeyMap.evdevTab))
 
@@ -132,46 +75,5 @@ final class InputAccessoryBar: UIInputView {
         makeButton(systemImage: systemImage, width: 36, accessibilityLabel: accessibilityLabel) { [weak self] in
             self?.onSpecialKey?(evdev)
         }
-    }
-
-    private func makeButton(
-        title: String? = nil,
-        systemImage: String? = nil,
-        width: CGFloat? = nil,
-        accessibilityLabel: String? = nil,
-        action: @escaping () -> Void
-    ) -> UIButton {
-        var cfg = UIButton.Configuration.filled()
-        cfg.baseBackgroundColor = .secondarySystemFill
-        cfg.baseForegroundColor = .label
-        cfg.cornerStyle = .medium
-        cfg.contentInsets = NSDirectionalEdgeInsets(
-            top: 6,
-            leading: title != nil ? 10 : 6,
-            bottom: 6,
-            trailing: title != nil ? 10 : 6
-        )
-        if let title {
-            cfg.title = title
-            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                var out = incoming
-                out.font = UIFont.systemFont(ofSize: 13, weight: .medium)
-                return out
-            }
-        }
-        if let systemImage {
-            let symbolConfig = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-            cfg.image = UIImage(systemName: systemImage, withConfiguration: symbolConfig)
-        }
-        let btn = UIButton(configuration: cfg, primaryAction: UIAction { _ in action() })
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        if let width {
-            btn.widthAnchor.constraint(equalToConstant: width).isActive = true
-        }
-        if let accessibilityLabel {
-            btn.accessibilityLabel = accessibilityLabel
-        }
-        return btn
     }
 }

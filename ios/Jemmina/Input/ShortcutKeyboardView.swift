@@ -1,10 +1,8 @@
 import UIKit
 
 /// Replaces the system keyboard with the common shortcuts of the remote system.
-/// It stays short because the remote picture does not shrink to make room for it.
-final class ShortcutKeyboardView: UIInputView {
+final class ShortcutKeyboardView: KeyboardBar {
     var onShortcut: ((RemoteShortcut) -> Void)?
-    var onShowSystemKeyboard: (() -> Void)?
 
     var system: RemoteSystem {
         didSet {
@@ -12,28 +10,13 @@ final class ShortcutKeyboardView: UIInputView {
         }
     }
 
-    private static let buttonHeight: CGFloat = 44
-    private static let spacing: CGFloat = 6
-
-    private let content = UIStackView()
-
     init(system: RemoteSystem) {
         self.system = system
-        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 110), inputViewStyle: .keyboard)
-        allowsSelfSizing = true
+        super.init(switchImage: "keyboard", switchLabel: "System Keyboard")
         translatesAutoresizingMaskIntoConstraints = false
-
-        content.spacing = 18
-        content.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(content)
-        let bottom = content.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -8)
+        let bottom = safeAreaLayoutGuide.bottomAnchor.constraint(equalTo: topAnchor, constant: Self.height)
         bottom.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 8),
-            content.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
-            content.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            bottom,
-        ])
+        bottom.isActive = true
         rebuild()
     }
 
@@ -41,60 +24,19 @@ final class ShortcutKeyboardView: UIInputView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if traitCollection.verticalSizeClass != previousTraitCollection?.verticalSizeClass {
-            rebuild()
-        }
-    }
-
     private func rebuild() {
-        content.arrangedSubviews.forEach { $0.removeFromSuperview() }
-
-        let switchButton = makeButton(systemImage: "keyboard", title: "System Keyboard") { [weak self] in
-            self?.onShowSystemKeyboard?()
-        }
-        switchButton.widthAnchor.constraint(equalToConstant: 48).isActive = true
-        content.addArrangedSubview(switchButton)
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
         let (main, trailing) = RemoteShortcut.shortcuts(for: system)
-        let rowCount = traitCollection.verticalSizeClass == .compact ? 1 : 2
-        let columns = (main.count + rowCount - 1) / rowCount
-        let grid = UIStackView()
-        grid.axis = .vertical
-        grid.spacing = Self.spacing
-        grid.distribution = .fillEqually
-        for start in stride(from: 0, to: main.count, by: columns) {
-            let row = UIStackView(arrangedSubviews: main[start..<min(start + columns, main.count)].map(makeShortcutButton))
-            row.spacing = Self.spacing
-            row.distribution = .fillEqually
-            row.heightAnchor.constraint(equalToConstant: Self.buttonHeight).isActive = true
-            grid.addArrangedSubview(row)
-        }
-        content.addArrangedSubview(grid)
-
-        let trailingButton = makeShortcutButton(trailing)
-        trailingButton.widthAnchor.constraint(equalToConstant: 66).isActive = true
-        content.addArrangedSubview(trailingButton)
+        let buttons = main.map(makeShortcutButton)
+        buttons.forEach(stack.addArrangedSubview)
+        if let last = buttons.last { stack.setCustomSpacing(18, after: last) }
+        stack.addArrangedSubview(makeShortcutButton(trailing))
     }
 
     private func makeShortcutButton(_ shortcut: RemoteShortcut) -> UIButton {
-        makeButton(systemImage: shortcut.systemImage, title: shortcut.title) { [weak self] in
+        makeButton(systemImage: shortcut.systemImage, width: 44, accessibilityLabel: shortcut.title) { [weak self] in
             self?.onShortcut?(shortcut)
         }
-    }
-
-    private func makeButton(systemImage: String, title: String, action: @escaping () -> Void) -> UIButton {
-        var cfg = UIButton.Configuration.filled()
-        cfg.baseBackgroundColor = .secondarySystemFill
-        cfg.baseForegroundColor = .label
-        cfg.cornerStyle = .medium
-        cfg.image = UIImage(
-            systemName: systemImage,
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
-        )
-        let button = UIButton(configuration: cfg, primaryAction: UIAction { _ in action() })
-        button.accessibilityLabel = title
-        return button
     }
 }

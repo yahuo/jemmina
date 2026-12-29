@@ -58,7 +58,7 @@ struct RemoteShortcut: Equatable {
                 .init("Next Workspace", "chevron.right.2", [meta], KeyMap.evdevTab),
                 .init("Copy", "doc.on.doc", [meta], KeyMap.evdevC),
                 .init("Paste", "doc.on.clipboard", [meta], KeyMap.evdevV),
-            ], .init("Close Window", "xmark", [meta], KeyMap.evdevW))
+            ], .init("Close Window", "xmark.circle", [meta], KeyMap.evdevW))
         case .mac:
             return ([
                 .init("Spotlight", "magnifyingglass", [meta], KeyMap.evdevSpace),
@@ -67,7 +67,7 @@ struct RemoteShortcut: Equatable {
                 .init("Copy", "doc.on.doc", [meta], KeyMap.evdevC),
                 .init("Paste", "doc.on.clipboard", [meta], KeyMap.evdevV),
                 .init("Undo", "arrow.uturn.backward", [meta], KeyMap.evdevZ),
-            ], .init("Close Window", "xmark", [meta], KeyMap.evdevW))
+            ], .init("Close Window", "xmark.circle", [meta], KeyMap.evdevW))
         case .windows:
             return ([
                 .init("Start", "square.grid.2x2", [meta], nil),
@@ -87,7 +87,7 @@ struct RemoteShortcut: Equatable {
                 .init("Copy", "doc.on.doc", [ctrl], KeyMap.evdevC),
                 .init("Paste", "doc.on.clipboard", [ctrl], KeyMap.evdevV),
                 .init("Undo", "arrow.uturn.backward", [ctrl], KeyMap.evdevZ),
-            ], .init("Close Window", "xmark", [alt], KeyMap.evdevF4))
+            ], .init("Close Window", "xmark.circle", [alt], KeyMap.evdevF4))
         }
     }
 }
