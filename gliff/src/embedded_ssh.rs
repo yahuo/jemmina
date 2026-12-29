@@ -399,9 +399,16 @@ pub fn validate_private_key(private_key_pem: &str, passphrase: Option<&str>) -> 
     if trimmed.is_empty() {
         return Err("SSH private key is empty".to_string());
     }
-    let mut lines = trimmed.lines().map(str::trim).filter(|l| !l.is_empty());
-    let first = lines.next().unwrap_or("");
-    let last = lines.last().unwrap_or("");
+    let lines: Vec<&str> = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.len() < 3 {
+        return Err("Invalid SSH private key: incomplete PEM block".to_string());
+    }
+    let first = lines[0];
+    let last = *lines.last().unwrap();
     let Some(label) = first
         .strip_prefix("-----BEGIN ")
         .and_then(|rest| rest.strip_suffix("-----"))
@@ -414,10 +421,41 @@ pub fn validate_private_key(private_key_pem: &str, passphrase: Option<&str>) -> 
             "Incomplete SSH private key: missing -----END {label}-----"
         ));
     }
+
+    let mut saw_body = false;
+    for &line in &lines[1..lines.len() - 1] {
+        if line.starts_with("-----BEGIN ") || line.starts_with("-----END ") {
+            return Err("Invalid SSH private key: expected a single PEM block".to_string());
+        }
+        if !saw_body {
+            if let Some((k, _)) = line.split_once(':') {
+                if matches!(k.trim().to_ascii_lowercase().as_str(), "proc-type" | "dek-info") {
+                    continue;
+                }
+            }
+        }
+        saw_body = true;
+        if !line
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        {
+            return Err("Invalid SSH private key: unexpected characters in PEM body".to_string());
+        }
+    }
+    if !saw_body {
+        return Err("Invalid SSH private key: empty PEM body".to_string());
+    }
+
     let pass = passphrase.filter(|s| !s.is_empty());
-    decode_secret_key(trimmed, pass)
-        .map(|_| ())
-        .map_err(|e| format!("Invalid SSH private key: {e}"))
+    let key =
+        decode_secret_key(trimmed, pass).map_err(|e| format!("Invalid SSH private key: {e}"))?;
+    let sig = key
+        .sign("jemmina-key-check", HashAlg::Sha256, b"verify")
+        .map_err(|e| format!("Invalid SSH private key: {e}"))?;
+    key.public_key()
+        .verify("jemmina-key-check", b"verify", &sig)
+        .map_err(|e| format!("SSH private key failed self-verification: {e}"))?;
+    Ok(())
 }
 
 pub async fn connect_embedded_ssh(
@@ -1514,7 +1552,7 @@ mod tests {
             0
         );
 
-        // 3. Public key, missing footer, and malformed PEM are rejected.
+        // 3. Public key, missing footer, extra garbage line, concatenated keys, and malformed PEM are rejected.
         let truncated = CString::new(plain_pem.replace("-----END OPENSSH PRIVATE KEY-----", "")).unwrap();
         assert_ne!(
             gliff_validate_private_key(
@@ -1525,6 +1563,96 @@ mod tests {
             ),
             0
         );
+        let with_dots = CString::new(plain_pem.replace(
+            "-----END OPENSSH PRIVATE KEY-----",
+            "...\n-----END OPENSSH PRIVATE KEY-----",
+        ))
+        .unwrap();
+        assert_ne!(
+            gliff_validate_private_key(
+                with_dots.as_ptr(),
+                std::ptr::null(),
+                err_buf.as_mut_ptr(),
+                err_buf.len() as i32
+            ),
+            0
+        );
+        let two_keys = CString::new(format!("{plain_pem}\n{plain_pem}")).unwrap();
+        assert_ne!(
+            gliff_validate_private_key(
+                two_keys.as_ptr(),
+                std::ptr::null(),
+                err_buf.as_mut_ptr(),
+                err_buf.len() as i32
+            ),
+            0
+        );
+        // 4. Corrupted ECDSA P-256 private scalar with intact public key is rejected via self-verification.
+        let ec_key = PrivateKey::random(
+            &mut rand::rng(),
+            russh::keys::Algorithm::Ecdsa {
+                curve: russh::keys::EcdsaCurve::NistP256,
+            },
+        )
+        .unwrap();
+        let ec_valid = CString::new(
+            ec_key
+                .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+                .unwrap()
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            gliff_validate_private_key(
+                ec_valid.as_ptr(),
+                std::ptr::null(),
+                err_buf.as_mut_ptr(),
+                err_buf.len() as i32
+            ),
+            0
+        );
+        let ec_key2 = PrivateKey::random(
+            &mut rand::rng(),
+            russh::keys::Algorithm::Ecdsa {
+                curve: russh::keys::EcdsaCurve::NistP256,
+            },
+        )
+        .unwrap();
+        if let (
+            russh::keys::ssh_key::private::KeypairData::Ecdsa(
+                russh::keys::ssh_key::private::EcdsaKeypair::NistP256 { public, .. },
+            ),
+            russh::keys::ssh_key::private::KeypairData::Ecdsa(
+                russh::keys::ssh_key::private::EcdsaKeypair::NistP256 { private, .. },
+            ),
+        ) = (ec_key.key_data().clone(), ec_key2.key_data().clone())
+        {
+            let bad_ec = PrivateKey::new(
+                russh::keys::ssh_key::private::KeypairData::Ecdsa(
+                    russh::keys::ssh_key::private::EcdsaKeypair::NistP256 { public, private },
+                ),
+                "",
+            )
+            .unwrap();
+            let c_bad_ec = CString::new(
+                bad_ec
+                    .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+                    .unwrap()
+                    .to_string(),
+            )
+            .unwrap();
+            assert_ne!(
+                gliff_validate_private_key(
+                    c_bad_ec.as_ptr(),
+                    std::ptr::null(),
+                    err_buf.as_mut_ptr(),
+                    err_buf.len() as i32
+                ),
+                0
+            );
+        } else {
+            panic!("expected NistP256 keypair");
+        }
         let pub_line = CString::new(key.public_key().to_openssh().unwrap()).unwrap();
         assert_ne!(
             gliff_validate_private_key(
