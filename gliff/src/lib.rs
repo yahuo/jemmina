@@ -1,7 +1,10 @@
 //! C ABI static library wrapping the omacom/gliff v1 client protocol.
 
 mod clipboard;
+#[cfg(feature = "embedded-ssh")]
+mod embedded_ssh;
 mod proto;
+#[cfg(feature = "process-ssh")]
 mod ssh;
 
 use std::collections::HashMap;
@@ -18,10 +21,16 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::clipboard::{Clipboard, CHUNK};
+#[cfg(feature = "embedded-ssh")]
+use crate::embedded_ssh::{
+    connect_embedded_ssh, generate_ed25519_keypair, EmbeddedSshTarget, GliffEmbeddedSshConfig,
+    HostKeyVerifier,
+};
 use crate::proto::{
     version_mismatch, Axis, ChromaMode, ClientCaps, ClientMsg, Codec, FrameError, Framed,
     ServerMsg, PROTOCOL_VERSION,
 };
+#[cfg(feature = "process-ssh")]
 use crate::ssh::{spawn_ssh, SshTarget};
 
 pub const GLIFF_STATE_CONNECTING: i32 = 1;
@@ -174,7 +183,10 @@ fn slice_to_ffi(slice: &[u8]) -> (*const u8, i32) {
 }
 
 enum Endpoint {
+    #[cfg(feature = "process-ssh")]
     Ssh(SshTarget),
+    #[cfg(feature = "embedded-ssh")]
+    EmbeddedSsh(EmbeddedSshTarget),
     Tcp { host: String, port: u16 },
 }
 
@@ -227,6 +239,7 @@ unsafe fn read_c_str(ptr: *const c_char) -> Option<String> {
 fn create_session(
     endpoint: Endpoint,
     keymap: String,
+    single_420_only: bool,
     callbacks: GliffCallbacks,
     err_buf: *mut c_char,
     err_buf_len: i32,
@@ -237,7 +250,7 @@ fn create_session(
 
     let thread = match std::thread::Builder::new()
         .name(format!("gliff-{handle}"))
-        .spawn(move || worker_main(endpoint, keymap, callbacks, cmd_rx, stop_rx))
+        .spawn(move || worker_main(endpoint, keymap, single_420_only, callbacks, cmd_rx, stop_rx))
     {
         Ok(t) => t,
         Err(e) => {
@@ -271,13 +284,13 @@ fn send_cmd(handle: u64, cmd: impl Into<Command>) {
     }
 }
 
-struct SessionError {
+pub(crate) struct SessionError {
     code: i32,
     message: String,
 }
 
 impl SessionError {
-    fn new(code: i32, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: i32, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -288,6 +301,7 @@ impl SessionError {
 fn worker_main(
     endpoint: Endpoint,
     keymap: String,
+    single_420_only: bool,
     callbacks: GliffCallbacks,
     cmd_rx: mpsc::UnboundedReceiver<Command>,
     stop_rx: oneshot::Receiver<()>,
@@ -306,7 +320,7 @@ fn worker_main(
 
     let local = tokio::task::LocalSet::new();
     let outcome = local.block_on(&rt, async move {
-        run_endpoint(endpoint, keymap, callbacks, cmd_rx, stop_rx).await
+        run_endpoint(endpoint, keymap, single_420_only, callbacks, cmd_rx, stop_rx).await
     });
 
     match outcome {
@@ -318,11 +332,13 @@ fn worker_main(
 async fn run_endpoint(
     endpoint: Endpoint,
     keymap: String,
+    single_420_only: bool,
     callbacks: GliffCallbacks,
     cmd_rx: mpsc::UnboundedReceiver<Command>,
     mut stop_rx: oneshot::Receiver<()>,
 ) -> Result<(), SessionError> {
     match endpoint {
+        #[cfg(feature = "process-ssh")]
         Endpoint::Ssh(target) => {
             let ssh = tokio::select! {
                 _ = &mut stop_rx => return Ok(()),
@@ -334,6 +350,7 @@ async fn run_endpoint(
                 ssh.stdout,
                 ssh.stdin,
                 keymap,
+                single_420_only,
                 callbacks,
                 cmd_rx,
                 stop_rx,
@@ -372,6 +389,59 @@ async fn run_endpoint(
                 }
             }
         }
+        #[cfg(feature = "embedded-ssh")]
+        Endpoint::EmbeddedSsh(target) => {
+            let mut ssh = tokio::select! {
+                _ = &mut stop_rx => return Ok(()),
+                res = connect_embedded_ssh(&target) => res?,
+            };
+            let mut connected = false;
+            let res = run_protocol(
+                ssh.reader,
+                ssh.writer,
+                keymap,
+                single_420_only,
+                callbacks,
+                cmd_rx,
+                stop_rx,
+                &mut connected,
+            )
+            .await;
+            let stopped_by_user = matches!(res, Ok(true));
+            if !stopped_by_user {
+                ssh.session.drain_diagnostics().await;
+            }
+            let stderr = ssh.session.take_stderr();
+            let abnormal = ssh.session.abnormal_reason();
+            ssh.session.close().await;
+            match res {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    if let Some(detail) = abnormal {
+                        return Err(SessionError::new(-1, detail));
+                    }
+                    if !connected {
+                        let detail = if !stderr.is_empty() {
+                            stderr
+                        } else {
+                            "The connection was closed before the session started.".into()
+                        };
+                        return Err(SessionError::new(-1, detail));
+                    }
+                    Ok(())
+                }
+                Err(mut err) => {
+                    if err.code == -1 {
+                        if !stderr.is_empty() {
+                            err.message = stderr;
+                        } else if let Some(detail) = abnormal {
+                            err.message = detail;
+                        }
+                    }
+                    Err(err)
+                }
+            }
+        }
         Endpoint::Tcp { host, port } => {
             let stream = tokio::select! {
                 _ = &mut stop_rx => return Ok(()),
@@ -379,7 +449,17 @@ async fn run_endpoint(
             };
             let (rd, wr) = tokio::io::split(stream);
             let mut connected = false;
-            let res = run_protocol(rd, wr, keymap, callbacks, cmd_rx, stop_rx, &mut connected).await;
+            let res = run_protocol(
+                rd,
+                wr,
+                keymap,
+                single_420_only,
+                callbacks,
+                cmd_rx,
+                stop_rx,
+                &mut connected,
+            )
+            .await;
             match res {
                 Ok(stopped_by_user) => {
                     if !stopped_by_user && !connected {
@@ -454,6 +534,7 @@ async fn run_protocol<R, W>(
     rd: R,
     wr: W,
     keymap: String,
+    single_420_only: bool,
     callbacks: GliffCallbacks,
     mut cmd_rx: mpsc::UnboundedReceiver<Command>,
     mut stop_rx: oneshot::Receiver<()>,
@@ -466,6 +547,11 @@ where
     let mut reader = Framed::new(rd);
     let mut writer = Framed::new(wr);
 
+    let chroma = if single_420_only {
+        vec![ChromaMode::Single420]
+    } else {
+        vec![ChromaMode::Dual420, ChromaMode::Single420]
+    };
     let hello = ClientMsg::Hello {
         version: PROTOCOL_VERSION,
         keymap,
@@ -473,7 +559,7 @@ where
             codecs: vec![Codec::H264],
             max_width: MAX_STREAM.0,
             max_height: MAX_STREAM.1,
-            chroma: vec![ChromaMode::Dual420, ChromaMode::Single420],
+            chroma,
             features: Vec::new(),
         },
     };
@@ -773,6 +859,7 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+#[cfg(feature = "process-ssh")]
 #[no_mangle]
 pub extern "C" fn gliff_session_create_ssh(
     destination: *const c_char,
@@ -797,10 +884,113 @@ pub extern "C" fn gliff_session_create_ssh(
             server_bin: bin,
         }),
         keymap,
+        false,
         callbacks,
         err_buf,
         err_buf_len,
     )
+}
+
+#[cfg(feature = "embedded-ssh")]
+#[no_mangle]
+pub extern "C" fn gliff_session_create_embedded_ssh(
+    config: *const GliffEmbeddedSshConfig,
+    callbacks: GliffCallbacks,
+    err_buf: *mut c_char,
+    err_buf_len: i32,
+) -> u64 {
+    let Some(cfg) = (unsafe { config.as_ref() }) else {
+        write_error(err_buf, err_buf_len, "SSH config is null");
+        return 0;
+    };
+    let host = unsafe { read_c_str(cfg.host) }.unwrap_or_default();
+    if host.is_empty() {
+        write_error(err_buf, err_buf_len, "SSH host is empty");
+        return 0;
+    }
+    let username = unsafe { read_c_str(cfg.username) }.unwrap_or_default();
+    if username.is_empty() {
+        write_error(err_buf, err_buf_len, "SSH username is empty");
+        return 0;
+    }
+    let Some(host_key_fn) = cfg.on_host_key else {
+        write_error(err_buf, err_buf_len, "SSH host key callback is required");
+        return 0;
+    };
+    let private_key_pem = unsafe { read_c_str(cfg.private_key_pem) }.filter(|s| !s.is_empty());
+    let passphrase = unsafe { read_c_str(cfg.passphrase) }.filter(|s| !s.is_empty());
+    let password = unsafe { read_c_str(cfg.password) }.filter(|s| !s.is_empty());
+    if private_key_pem.is_none() && password.is_none() {
+        write_error(
+            err_buf,
+            err_buf_len,
+            "Either SSH private key or password must be provided",
+        );
+        return 0;
+    }
+    let server_bin = unsafe { read_c_str(cfg.server_bin) }
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "gliff-server".into());
+    let keymap = unsafe { read_c_str(cfg.keymap) }.unwrap_or_default();
+    let port = if cfg.port == 0 { 22 } else { cfg.port };
+    let target = EmbeddedSshTarget {
+        host,
+        port,
+        username,
+        private_key_pem,
+        passphrase,
+        password,
+        server_bin,
+        host_key_cb: HostKeyVerifier::new(callbacks.userdata, host_key_fn),
+    };
+    create_session(
+        Endpoint::EmbeddedSsh(target),
+        keymap,
+        cfg.single_420_only != 0,
+        callbacks,
+        err_buf,
+        err_buf_len,
+    )
+}
+
+#[cfg(feature = "embedded-ssh")]
+#[no_mangle]
+pub extern "C" fn gliff_generate_ed25519_key(
+    comment: *const c_char,
+    private_key_buf: *mut c_char,
+    private_key_buf_len: i32,
+    public_key_buf: *mut c_char,
+    public_key_buf_len: i32,
+    err_buf: *mut c_char,
+    err_buf_len: i32,
+) -> i32 {
+    if private_key_buf.is_null()
+        || private_key_buf_len <= 1
+        || public_key_buf.is_null()
+        || public_key_buf_len <= 1
+    {
+        write_error(err_buf, err_buf_len, "Output key buffers are invalid");
+        return -1;
+    }
+    let comment = unsafe { read_c_str(comment) }.unwrap_or_default();
+    let (private_pem, public_line) = match generate_ed25519_keypair(&comment) {
+        Ok(pair) => pair,
+        Err(msg) => {
+            write_error(err_buf, err_buf_len, &msg);
+            return -1;
+        }
+    };
+    if private_pem.len() >= private_key_buf_len as usize {
+        write_error(err_buf, err_buf_len, "Private key buffer is too small");
+        return -1;
+    }
+    if public_line.len() >= public_key_buf_len as usize {
+        write_error(err_buf, err_buf_len, "Public key buffer is too small");
+        return -1;
+    }
+    write_error(private_key_buf, private_key_buf_len, &private_pem);
+    write_error(public_key_buf, public_key_buf_len, &public_line);
+    0
 }
 
 #[no_mangle]
@@ -821,6 +1011,7 @@ pub extern "C" fn gliff_session_create_tcp(
     create_session(
         Endpoint::Tcp { host, port },
         keymap,
+        false,
         callbacks,
         err_buf,
         err_buf_len,
