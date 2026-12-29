@@ -10,7 +10,7 @@ you connect to, in the desktop's own theme, language and corners.
 | Connects to | Through | Copied text |
 | --- | --- | --- |
 | A Mac | macOS Screen Sharing in High Performance mode (HEVC, with the Mac's sound), via [remmina-plugin-applehp](https://github.com/yahuo/remmina-plugin-applehp) | Both ways, and copied images too |
-| A Windows PC, or any RDP server | FreeRDP 3, with H.264, sound, and a desktop that follows the window's size | Both ways |
+| A Windows PC, a Linux desktop with GNOME Remote Desktop, or any RDP server | FreeRDP 3, with H.264, sound, and a desktop that follows the window's size | Both ways |
 | Any VNC server | libvncclient | Both ways; Latin-1 only when the server lacks the extended clipboard |
 | Another Omarchy machine | [gliff](https://github.com/omacom/gliff), Omarchy's own remote desktop, over SSH with your keys | Both ways |
 
@@ -19,6 +19,8 @@ you connect to, in the desktop's own theme, language and corners.
 - Connections are kept in `~/.config/jemmina/connections.json`, passwords in
   the desktop's keyring. A missing password or an unknown certificate is
   asked about on the way in.
+- GNOME Remote Desktop has a name and password of its own, set on the Linux
+  machine; the account's login password works only if it was set to the same.
 - A Mac's video is decoded on the GPU that draws the window (VA-API) and
   shown from there without a copy, in 4:4:4 where that GPU decodes it and
   4:2:0 elsewhere; where the GPU cannot, the CPU decodes it. Nothing is

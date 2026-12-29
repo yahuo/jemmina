@@ -84,7 +84,7 @@ Card {
         Layout.fillWidth: true
         Layout.maximumWidth: 400
         text: editor.protocol === "applehp" ? qsTr("macOS Screen Sharing in High Performance mode.")
-            : editor.protocol === "rdp" ? qsTr("Windows Remote Desktop, and other RDP servers.")
+            : editor.protocol === "rdp" ? qsTr("Windows Remote Desktop, GNOME Remote Desktop on Linux, and other RDP servers.")
             : editor.protocol === "omarchy" ? qsTr("Another Omarchy machine, over SSH with your keys.")
             : qsTr("Any VNC server.")
         color: editor.faded
