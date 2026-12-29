@@ -461,15 +461,22 @@ void RdpSession::run() {
 
     instance->LoadChannels = freerdp_client_load_channels;
     instance->PreConnect = [](freerdp *instance) -> BOOL {
-        PubSub_SubscribeChannelConnected(instance->context->pubSub, [](void *context, const ChannelConnectedEventArgs *event) {
+        // The typed PubSub_SubscribeChannel* wrappers are inlined from the headers:
+        // built with FreeRDP 3.35 they need a symbol that 3.33 does not export, and
+        // the package would not start there. Both export PubSub_Subscribe.
+        const pEventHandler connected = [](void *context, const wEventArgs *args) {
+            const auto *event = reinterpret_cast<const ChannelConnectedEventArgs *>(args);
             if (!sessionOf(static_cast<rdpContext *>(context))->channelConnected(event->name, event->pInterface))
                 freerdp_client_OnChannelConnectedEventHandler(context, event);
-        });
-        PubSub_SubscribeChannelDisconnected(instance->context->pubSub,
-                                            [](void *context, const ChannelDisconnectedEventArgs *event) {
-                                                if (!sessionOf(static_cast<rdpContext *>(context))->channelDisconnected(event->name))
-                                                    freerdp_client_OnChannelDisconnectedEventHandler(context, event);
-                                            });
+        };
+        const pEventHandler disconnected = [](void *context, const wEventArgs *args) {
+            const auto *event = reinterpret_cast<const ChannelDisconnectedEventArgs *>(args);
+            if (!sessionOf(static_cast<rdpContext *>(context))->channelDisconnected(event->name))
+                freerdp_client_OnChannelDisconnectedEventHandler(context, event);
+        };
+        if (PubSub_Subscribe(instance->context->pubSub, "ChannelConnected", connected) < 0
+            || PubSub_Subscribe(instance->context->pubSub, "ChannelDisconnected", disconnected) < 0)
+            return FALSE;
         return TRUE;
     };
     instance->PostConnect = [](freerdp *instance) -> BOOL { return sessionOf(instance)->postConnect(instance); };
