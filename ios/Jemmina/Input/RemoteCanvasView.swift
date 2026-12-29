@@ -35,6 +35,8 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             lastSingleTouchPoint = nil
             directTouchStartPoint = nil
             directTouchStartNorm = nil
+            // Trackpad mode keeps the cursor on screen; a pinch in direct touch may have left it outside.
+            applyZoomTransform()
             refreshCursorVisibility()
         }
     }
@@ -560,10 +562,12 @@ final class RemoteCanvasView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
                 let panChange = distance(center, twoFingerStartCenter)
                 if distChange > 18 && distChange >= panChange * 0.9 {
                     twoFingerMode = .pinching
-                    // Measure from here on, so the view does not jump by the travel spent deciding.
-                    twoFingerStartCenter = center
-                    twoFingerStartDistance = dist
-                    twoFingerStartOffset = panOffset
+                    if fingersDriveView {
+                        // Measure from here on, so the view does not jump by the travel spent deciding.
+                        twoFingerStartCenter = center
+                        twoFingerStartDistance = dist
+                        twoFingerStartOffset = panOffset
+                    }
                 } else if panChange > 10 {
                     if pointerInputMode == .directTouch {
                         let contentPts = direct.map { $0.location(in: contentView) }
