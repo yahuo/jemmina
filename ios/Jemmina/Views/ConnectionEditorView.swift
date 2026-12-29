@@ -195,7 +195,7 @@ struct ConnectionEditorView: View {
         trustedFingerprint = existing.trustedHostKeyFingerprint
         trustedKeyType = existing.trustedHostKeyType
         do {
-            let creds = try store.loadStoredCredentials(for: existing.id)
+            let creds = try store.loadStoredCredentials(for: existing)
             password = creds.password
             customPrivateKey = creds.privateKeyPEM
             passphrase = creds.passphrase
